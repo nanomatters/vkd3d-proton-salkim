@@ -1322,6 +1322,10 @@ static HRESULT STDMETHODCALLTYPE dxgi_vk_swap_chain_Present(IDXGIVkSwapChainHud 
     if (PresentFlags & DXGI_PRESENT_TEST)
         return S_OK;
 
+    /* D3D12 flip-model presents succeed even when the surface has zero extent.
+     * Let the present task skip WSI work while still advancing buffers and
+     * completing the GPU and frame-latency signals for this request. */
+
     /* Low-latency pacing may let the producer run ahead. Ring ownership must
      * remain bounded independently of the frame-latency semaphore. */
     if (chain->user.present_count >= ARRAY_SIZE(chain->request_ring))
@@ -2506,9 +2510,9 @@ static void dxgi_vk_swap_chain_recreate_swapchain_in_present_task(struct dxgi_vk
     VK_CALL(vkGetPhysicalDeviceSurfaceCapabilitiesKHR(vk_physical_device, chain->vk_surface, &surface_caps));
     dxgi_vk_swap_chain_update_wait_timing_capabilities(chain);
 
-    /* Win32 quirk. Minimized windows have maximum extents of zero.
-     * Nothing we can do about it. We'll do a dummy present which pumps latency fences and such. */
-    if (surface_caps.maxImageExtent.width == 0 || surface_caps.maxImageExtent.height == 0)
+    /* Minimized or suspended surfaces need no WSI image. Complete the request
+     * through the normal dummy-present path instead of rejecting the flip. */
+    if (!surface_caps.maxImageExtent.width || !surface_caps.maxImageExtent.height)
         return;
 
     /* Sanity check, this cannot happen on Win32 surfaces, but could happen on Wayland. */
