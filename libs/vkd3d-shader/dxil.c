@@ -822,6 +822,7 @@ static int vkd3d_dxil_converter_set_options(dxil_spv_converter converter,
 {
     dxil_spv_option_compute_shader_derivatives compute_shader_derivatives = {{ DXIL_SPV_OPTION_COMPUTE_SHADER_DERIVATIVES }};
     dxil_spv_option_denorm_preserve_support denorm_preserve = {{ DXIL_SPV_OPTION_DENORM_PRESERVE_SUPPORT }};
+    dxil_spv_option_opacity_micromap_support micromap_support = {{ DXIL_SPV_OPTION_OPACITY_MICROMAP_SUPPORT }};
     dxil_spv_option_float8_support float8 = {{ DXIL_SPV_OPTION_FLOAT8_SUPPORT }};
     dxil_spv_option_shader_fma shader_fma = {{ DXIL_SPV_OPTION_SHADER_FMA }};
     unsigned int i, j, max_tess_factor;
@@ -1194,6 +1195,7 @@ static int vkd3d_dxil_converter_set_options(dxil_spv_converter converter,
             else if (compiler_args->target_extensions[i] == VKD3D_SHADER_TARGET_EXTENSION_OPACITY_MICROMAP)
             {
                 dxil_spv_option_opacity_micromap helper = { { DXIL_SPV_OPTION_OPACITY_MICROMAP } };
+                micromap_support.supported = DXIL_SPV_TRUE;
                 helper.trace_ray_enabled =
                         (shader_interface_info->flags & VKD3D_SHADER_INTERFACE_RAYTRACING_OPACITY_MICROMAP)
                                 ? DXIL_SPV_TRUE : DXIL_SPV_FALSE;
@@ -1482,6 +1484,12 @@ static int vkd3d_dxil_converter_set_options(dxil_spv_converter converter,
     if (dxil_spv_converter_add_option(converter, &denorm_preserve.base) != DXIL_SPV_SUCCESS)
     {
         ERR("dxil-spirv does not support DENORM_PRESERVE_SUPPORT.\n");
+        return VKD3D_ERROR_NOT_IMPLEMENTED;
+    }
+
+    if (compiler_args && dxil_spv_converter_add_option(converter, &micromap_support.base) != DXIL_SPV_SUCCESS)
+    {
+        ERR("dxil-spirv does not support OPACITY_MICROMAP_SUPPORT.\n");
         return VKD3D_ERROR_NOT_IMPLEMENTED;
     }
 
