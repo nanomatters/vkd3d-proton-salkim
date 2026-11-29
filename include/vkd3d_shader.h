@@ -95,6 +95,7 @@ typedef uint64_t vkd3d_shader_hash_t;
 #define VKD3D_SHADER_META_FLAG_USES_RAY_QUERY (1ull << 32)
 #define VKD3D_SHADER_META_FLAG_USES_CLUSTER_AS (1ull << 34)
 #define VKD3D_SHADER_META_FLAG_USES_RAY_TRACING_POSITION_FETCH (1ull << 33)
+#define VKD3D_SHADER_META_FLAG_USES_LONG_VECTOR (1ull << 35)
 
 typedef uint64_t vkd3d_shader_meta_flags_t;
 

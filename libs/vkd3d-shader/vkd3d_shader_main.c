@@ -869,6 +869,10 @@ void vkd3d_shader_extract_feature_meta(struct vkd3d_shader_code *code)
                     meta |= VKD3D_SHADER_META_FLAG_USES_COOPERATIVE_MATRIX_FP8;
                     break;
 
+                case SpvCapabilityLongVectorEXT:
+                    meta |= VKD3D_SHADER_META_FLAG_USES_LONG_VECTOR;
+                    break;
+
                 case SpvCapabilityRayQueryKHR:
                     meta |= VKD3D_SHADER_META_FLAG_USES_RAY_QUERY;
                     break;
