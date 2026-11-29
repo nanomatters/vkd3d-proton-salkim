@@ -213,6 +213,10 @@ VK_DEVICE_EXT_PFN(vkCmdSetRayTracingPipelineStackSizeKHR)
 VK_DEVICE_EXT_PFN(vkCmdTraceRaysKHR)
 VK_DEVICE_EXT_PFN(vkCmdTraceRaysIndirectKHR)
 
+/* VK_NV_partitioned_acceleration_structure */
+VK_DEVICE_EXT_PFN(vkGetPartitionedAccelerationStructuresBuildSizesNV)
+VK_DEVICE_EXT_PFN(vkCmdBuildPartitionedAccelerationStructuresNV)
+
 /* VK_KHR_acceleration_structure */
 VK_DEVICE_EXT_PFN(vkGetClusterAccelerationStructureBuildSizesNV)
 VK_DEVICE_EXT_PFN(vkCmdBuildClusterAccelerationStructureIndirectNV)

@@ -65,3 +65,14 @@ interface ID3D12ClusterCommandList : ID3D12GraphicsCommandListExt2
     /* GPU records and size outputs follow the D3D12 NVAPI contract. */
     HRESULT BuildNvapiClusters(const VkClusterAccelerationStructureCommandsInfoNV *commands);
 }
+
+[
+    uuid(01d74b77-3b0f-4029-b0d7-39d5728a9520),
+    object,
+    local,
+    pointer_default(unique)
+]
+interface ID3D12PartitionedTlasCommandList : IUnknown
+{
+    HRESULT BuildPartitionedTlas(const VkBuildPartitionedAccelerationStructureInfoNV *info);
+}
