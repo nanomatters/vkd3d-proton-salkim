@@ -11136,6 +11136,13 @@ bool d3d12_device_validate_shader_meta(struct d3d12_device *device, const struct
         }
     }
 
+    if ((meta->flags & VKD3D_SHADER_META_FLAG_USES_LONG_VECTOR) &&
+            !device->device_info.long_vector_features.longVector)
+    {
+        WARN("Shader %016"PRIx64" requires unsupported long vectors.\n", meta->hash);
+        return false;
+    }
+
     if ((meta->flags & VKD3D_SHADER_META_FLAG_USES_CLUSTER_AS) && !d3d12_device_supports_clusters(device))
     {
         WARN("Shader %016"PRIx64" requires unsupported ray tracing clusters.\n", meta->hash);
