@@ -6614,6 +6614,13 @@ HRESULT STDMETHODCALLTYPE d3d12_command_list_QueryInterface(d3d12_command_list_i
         return S_OK;
     }
 
+    if (IsEqualGUID(iid, &IID_ID3D12PartitionedTlasCommandList) && d3d12_device_supports_partitioned_tlas(command_list->device))
+    {
+        ID3D12GraphicsCommandList10_AddRef(iface);
+        *object = &command_list->ID3D12PartitionedTlasCommandList_iface;
+        return S_OK;
+    }
+
     if (IsEqualGUID(iid, &IID_ID3D12GraphicsCommandListExt)
             || IsEqualGUID(iid, &IID_ID3D12GraphicsCommandListExt1)
             || IsEqualGUID(iid, &IID_ID3D12GraphicsCommandListExt2)
@@ -21963,6 +21970,99 @@ static void d3d12_command_list_begin_indirect_as_build(struct d3d12_command_list
     list->rtas_batch.indirect_build_inputs_visible = true;
 }
 
+static inline struct d3d12_command_list *d3d12_ptlas_list_from_iface(ID3D12PartitionedTlasCommandList *iface)
+{
+    return CONTAINING_RECORD(iface, struct d3d12_command_list, ID3D12PartitionedTlasCommandList_iface);
+}
+
+static HRESULT STDMETHODCALLTYPE d3d12_ptlas_list_QueryInterface(ID3D12PartitionedTlasCommandList *iface, REFIID iid, void **object)
+{
+    return ID3D12GraphicsCommandList10_QueryInterface(&d3d12_ptlas_list_from_iface(iface)->ID3D12GraphicsCommandList_iface, iid, object);
+}
+
+static ULONG STDMETHODCALLTYPE d3d12_ptlas_list_AddRef(ID3D12PartitionedTlasCommandList *iface)
+{
+    return ID3D12GraphicsCommandList10_AddRef(&d3d12_ptlas_list_from_iface(iface)->ID3D12GraphicsCommandList_iface);
+}
+
+static ULONG STDMETHODCALLTYPE d3d12_ptlas_list_Release(ID3D12PartitionedTlasCommandList *iface)
+{
+    return ID3D12GraphicsCommandList10_Release(&d3d12_ptlas_list_from_iface(iface)->ID3D12GraphicsCommandList_iface);
+}
+
+/* Distinct destinations may partly overlap the source in NVAPI. Vulkan
+ * supports only identical or disjoint ranges. Most builds need no size query. */
+static VkDeviceSize d3d12_ptlas_overlap_size(struct d3d12_device *device,
+        const VkBuildPartitionedAccelerationStructureInfoNV *info)
+{
+    VkDeviceAddress src = info->srcAccelerationStructureData, dst = info->dstAccelerationStructureData;
+    VkAccelerationStructureBuildSizesInfoKHR sizes = {VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_SIZES_INFO_KHR};
+    const struct vkd3d_vk_device_procs *vk_procs = &device->vk_procs;
+    const struct vkd3d_unique_resource *resource;
+
+    if (!src || src == dst)
+        return 0;
+    resource = vkd3d_va_map_deref(&device->memory_allocator.va_map, min(src, dst));
+    if (resource && max(src, dst) - resource->va >= resource->size)
+        return 0;
+
+    VK_CALL(vkGetPartitionedAccelerationStructuresBuildSizesNV(device->vk_device, &info->input, &sizes));
+    return max(src, dst) - min(src, dst) < sizes.accelerationStructureSize ? sizes.accelerationStructureSize : 0;
+}
+
+static HRESULT STDMETHODCALLTYPE d3d12_ptlas_list_Build(ID3D12PartitionedTlasCommandList *iface,
+        const VkBuildPartitionedAccelerationStructureInfoNV *info)
+{
+    struct d3d12_command_list *list = d3d12_ptlas_list_from_iface(iface);
+    const struct vkd3d_vk_device_procs *vk_procs = &list->device->vk_procs;
+    VkBuildPartitionedAccelerationStructureInfoNV build;
+    struct vkd3d_scratch_allocation tmp, count;
+    VkDeviceSize overlap_size;
+
+    if (!info || !info->scratchData || !list->is_recording ||
+            (list->type != D3D12_COMMAND_LIST_TYPE_DIRECT && list->type != D3D12_COMMAND_LIST_TYPE_COMPUTE) ||
+            !d3d12_partitioned_tlas_inputs_supported(list->device, &info->input))
+        return E_INVALIDARG;
+
+    overlap_size = d3d12_ptlas_overlap_size(list->device, info);
+    if (overlap_size)
+    {
+        if (!d3d12_command_allocator_allocate_scratch_memory(list->allocator, VKD3D_SCRATCH_POOL_KIND_DEVICE_STORAGE,
+                overlap_size, D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BYTE_ALIGNMENT, ~0u, &tmp) ||
+                !d3d12_command_allocator_allocate_scratch_memory(list->allocator, VKD3D_SCRATCH_POOL_KIND_UNIFORM_UPLOAD,
+                sizeof(uint32_t), sizeof(uint32_t), ~0u, &count))
+            return E_OUTOFMEMORY;
+        *(uint32_t *)count.host_ptr = 0;
+    }
+
+    d3d12_command_list_begin_indirect_as_build(list);
+    if (overlap_size)
+    {
+        /* An update with zero operations inherits the complete source PTLAS. */
+        build = *info;
+        build.dstAccelerationStructureData = tmp.va;
+        build.srcInfosCount = count.va;
+        VK_CALL(vkCmdBuildPartitionedAccelerationStructuresNV(list->cmd.vk_command_buffer, &build));
+        d3d12_command_list_flush_rtas_barrier(list, 0);
+        build = *info;
+        build.srcAccelerationStructureData = tmp.va;
+        info = &build;
+    }
+    VK_CALL(vkCmdBuildPartitionedAccelerationStructuresNV(list->cmd.vk_command_buffer, info));
+    list->rtas_batch.pending_rtas_work = true;
+    list->cmd.estimated_cost += VKD3D_COMMAND_COST_HIGH;
+    VKD3D_BREADCRUMB_COMMAND(BUILD_RTAS);
+    return S_OK;
+}
+
+static CONST_VTBL struct ID3D12PartitionedTlasCommandListVtbl d3d12_ptlas_list_vtbl =
+{
+    d3d12_ptlas_list_QueryInterface,
+    d3d12_ptlas_list_AddRef,
+    d3d12_ptlas_list_Release,
+    d3d12_ptlas_list_Build,
+};
+
 HRESULT d3d12_command_list_build_clusters(struct d3d12_command_list *list,
         const VkClusterAccelerationStructureCommandsInfoNV *commands)
 {
@@ -22953,7 +23053,9 @@ static VkAccessFlags2 vk_access_flags_from_d3d12_barrier(struct d3d12_command_li
     if (access & D3D12_BARRIER_ACCESS_UNORDERED_ACCESS)
     {
         vk_access |= VK_ACCESS_2_SHADER_READ_BIT | VK_ACCESS_2_SHADER_WRITE_BIT;
-        if ((list->vk_queue_flags & VK_QUEUE_COMPUTE_BIT) && list->device->device_info.cluster_features.clusterAccelerationStructure &&
+        if ((list->vk_queue_flags & VK_QUEUE_COMPUTE_BIT) &&
+                (list->device->device_info.cluster_features.clusterAccelerationStructure ||
+                 list->device->device_info.ptlas_features.partitionedAccelerationStructure) &&
                 (stages & (VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR | VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT)))
             vk_access |= VK_ACCESS_2_ACCELERATION_STRUCTURE_READ_BIT_KHR | VK_ACCESS_2_ACCELERATION_STRUCTURE_WRITE_BIT_KHR;
     }
@@ -23835,6 +23937,7 @@ static HRESULT d3d12_command_list_init(struct d3d12_command_list *list, struct d
     list->type = type;
 
     list->ID3D12GraphicsCommandListExt_iface.lpVtbl = &d3d12_command_list_vkd3d_ext_vtbl;
+    list->ID3D12PartitionedTlasCommandList_iface.lpVtbl = &d3d12_ptlas_list_vtbl;
 
     hash_map_init(&list->query_resolve_lut,
             vkd3d_query_lookup_entry_hash,

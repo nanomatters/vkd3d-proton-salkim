@@ -233,6 +233,7 @@ struct vkd3d_vulkan_info
     bool NV_cooperative_matrix2;
     bool NV_ray_tracing_invocation_reorder;
     bool NV_cluster_acceleration_structure;
+    bool NV_partitioned_acceleration_structure;
     bool NV_ray_tracing_linear_swept_spheres;
     bool NV_shader_atomic_float16_vector;
     /* VALVE extensions */
@@ -3465,6 +3466,7 @@ struct d3d12_command_list
 {
     d3d12_command_list_iface ID3D12GraphicsCommandList_iface;
     d3d12_command_list_vkd3d_ext_iface ID3D12GraphicsCommandListExt_iface;
+    ID3D12PartitionedTlasCommandList ID3D12PartitionedTlasCommandList_iface;
     LONG refcount;
 
     D3D12_COMMAND_LIST_TYPE type;
@@ -5370,6 +5372,8 @@ void vkd3d_meta_get_predicate_pipeline(struct vkd3d_meta_ops *meta_ops,
 
 HRESULT vkd3d_get_cluster_references_pipeline(struct d3d12_device *device,
         VkPipeline *pipeline, VkPipelineLayout *layout);
+bool d3d12_partitioned_tlas_inputs_supported(const struct d3d12_device *device,
+        const VkPartitionedAccelerationStructureInstancesInputNV *input);
 HRESULT d3d12_validate_cluster_inputs(struct d3d12_device *device, const VkClusterAccelerationStructureInputInfoNV *input);
 HRESULT d3d12_command_list_build_clusters(struct d3d12_command_list *list,
         const VkClusterAccelerationStructureCommandsInfoNV *commands);
@@ -5538,6 +5542,8 @@ struct vkd3d_physical_device_info
     VkPhysicalDevicePresentWait2FeaturesKHR present_wait2_features;
     VkPhysicalDevicePresentTimingFeaturesEXT present_timing_features;
     VkPhysicalDeviceRayTracingInvocationReorderFeaturesNV ray_tracing_invocation_reorder_features_nv;
+    VkPhysicalDevicePartitionedAccelerationStructureFeaturesNV ptlas_features;
+    VkPhysicalDevicePartitionedAccelerationStructurePropertiesNV ptlas_properties;
     VkPhysicalDeviceClusterAccelerationStructureFeaturesNV cluster_features;
     VkPhysicalDeviceClusterAccelerationStructurePropertiesNV cluster_properties;
     VkPhysicalDeviceRayTracingLinearSweptSpheresFeaturesNV ray_tracing_linear_swept_spheres_features_nv;
@@ -5963,6 +5969,7 @@ struct d3d12_device
 {
     d3d12_device_iface ID3D12Device_iface;
     d3d12_device_vkd3d_ext_iface ID3D12DeviceExt_iface;
+    ID3D12PartitionedTlasDevice ID3D12PartitionedTlasDevice_iface;
     d3d12_dxvk_interop_device_iface ID3D12DXVKInteropDevice_iface;
     d3d_low_latency_device_iface ID3DLowLatencyDevice_iface;
     IAmdExtAntiLagApi IAmdExtAntiLagApi_iface;
@@ -6390,6 +6397,12 @@ static inline bool d3d12_device_use_ssbo_root_descriptors(struct d3d12_device *d
 bool d3d12_device_supports_variable_shading_rate_tier_1(struct d3d12_device *device);
 bool d3d12_device_supports_variable_shading_rate_tier_2(struct d3d12_device *device);
 bool d3d12_device_supports_ray_tracing_tier_1_0(const struct d3d12_device *device);
+static inline bool d3d12_device_supports_partitioned_tlas(const struct d3d12_device *device)
+{
+    return device->device_info.ptlas_features.partitionedAccelerationStructure &&
+            d3d12_device_supports_ray_tracing_tier_1_0(device);
+}
+
 static inline bool d3d12_device_supports_clusters(const struct d3d12_device *device)
 {
     return device->device_info.cluster_features.clusterAccelerationStructure &&
