@@ -116,6 +116,7 @@ struct d3d12_device
     struct
     {
         struct { bool clusterAccelerationStructure; } cluster_features;
+        struct { bool partitionedAccelerationStructure; } ptlas_features;
         struct { bool attachmentFragmentShadingRate; } fragment_shading_rate_features;
         struct { bool deviceGeneratedCommands; } device_generated_commands_features;
     } device_info;
@@ -341,9 +342,10 @@ static void test_shader_resource_access(void)
     VkPipelineStageFlags2 stages;
     VkAccessFlags2 access;
 
-    for (unsigned int features = 0; features < 2; ++features)
+    for (unsigned int features = 0; features < 4; ++features)
     {
         device.device_info.cluster_features.clusterAccelerationStructure = (features & 1) != 0;
+        device.device_info.ptlas_features.partitionedAccelerationStructure = (features & 2) != 0;
         for (unsigned int texture = 0; texture < 2; ++texture)
         {
             resource.texture = texture;

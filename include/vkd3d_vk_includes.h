@@ -32,6 +32,8 @@
     typedef UINT64 VkSurfaceKHR;
 #endif 
 
+typedef struct VkPartitionedAccelerationStructureInstancesInputNV VkPartitionedAccelerationStructureInstancesInputNV;
+typedef struct VkBuildPartitionedAccelerationStructureInfoNV VkBuildPartitionedAccelerationStructureInfoNV;
 typedef struct VkClusterAccelerationStructureInputInfoNV VkClusterAccelerationStructureInputInfoNV;
 typedef struct VkClusterAccelerationStructureCommandsInfoNV VkClusterAccelerationStructureCommandsInfoNV;
 typedef struct VkPhysicalDeviceFeatures2 VkPhysicalDeviceFeatures2;

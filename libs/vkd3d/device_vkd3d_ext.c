@@ -1680,3 +1680,56 @@ CONST_VTBL struct IAmdExtAntiLagApiVtbl d3d_amd_ext_anti_lag_vtbl =
     /* IAmdExtAntiLag methods */
     d3d12_amd_ext_anti_lag_UpdateAntiLagState
 };
+
+static inline struct d3d12_device *d3d12_ptlas_device_from_iface(ID3D12PartitionedTlasDevice *iface)
+{
+    return CONTAINING_RECORD(iface, struct d3d12_device, ID3D12PartitionedTlasDevice_iface);
+}
+
+static HRESULT STDMETHODCALLTYPE d3d12_ptlas_device_QueryInterface(ID3D12PartitionedTlasDevice *iface, REFIID iid, void **object)
+{
+    return ID3D12Device15_QueryInterface(&d3d12_ptlas_device_from_iface(iface)->ID3D12Device_iface, iid, object);
+}
+
+static ULONG STDMETHODCALLTYPE d3d12_ptlas_device_AddRef(ID3D12PartitionedTlasDevice *iface)
+{
+    return ID3D12Device15_AddRef(&d3d12_ptlas_device_from_iface(iface)->ID3D12Device_iface);
+}
+
+static ULONG STDMETHODCALLTYPE d3d12_ptlas_device_Release(ID3D12PartitionedTlasDevice *iface)
+{
+    return ID3D12Device15_Release(&d3d12_ptlas_device_from_iface(iface)->ID3D12Device_iface);
+}
+
+bool d3d12_partitioned_tlas_inputs_supported(const struct d3d12_device *device,
+        const VkPartitionedAccelerationStructureInstancesInputNV *input)
+{
+    return (uint64_t)input->partitionCount + input->maxInstanceInGlobalPartitionCount
+            <= device->device_info.ptlas_properties.maxPartitionCount;
+}
+
+static HRESULT STDMETHODCALLTYPE d3d12_ptlas_device_GetSizes(ID3D12PartitionedTlasDevice *iface,
+        const VkPartitionedAccelerationStructureInstancesInputNV *input, UINT64 *result_size, UINT64 *scratch_size)
+{
+    struct d3d12_device *device = d3d12_ptlas_device_from_iface(iface);
+    const struct vkd3d_vk_device_procs *vk_procs = &device->vk_procs;
+    VkAccelerationStructureBuildSizesInfoKHR sizes = {VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_SIZES_INFO_KHR};
+
+    if (!input || !result_size || !scratch_size || !d3d12_partitioned_tlas_inputs_supported(device, input))
+        return E_INVALIDARG;
+
+    VK_CALL(vkGetPartitionedAccelerationStructuresBuildSizesNV(device->vk_device, input, &sizes));
+    *result_size = sizes.accelerationStructureSize;
+    /* The build command requires an allocated scratch address even for an empty build. */
+    *scratch_size = max(max(sizes.buildScratchSize, sizes.updateScratchSize),
+            D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BYTE_ALIGNMENT);
+    return S_OK;
+}
+
+CONST_VTBL struct ID3D12PartitionedTlasDeviceVtbl d3d12_ptlas_device_vtbl =
+{
+    d3d12_ptlas_device_QueryInterface,
+    d3d12_ptlas_device_AddRef,
+    d3d12_ptlas_device_Release,
+    d3d12_ptlas_device_GetSizes,
+};

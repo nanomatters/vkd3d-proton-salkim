@@ -250,3 +250,14 @@ interface ID3D12ClusterDevice : ID3D12DeviceExt5
 {
     HRESULT GetNvapiClusterRequirements(const VkClusterAccelerationStructureInputInfoNV *input, UINT64 *resultSize, UINT64 *scratchSize);
 }
+
+[
+    uuid(6ee5782a-65db-4f4e-b1ed-5262273f7e42),
+    object,
+    local,
+    pointer_default(unique)
+]
+interface ID3D12PartitionedTlasDevice : IUnknown
+{
+    HRESULT GetPartitionedTlasSizes(const VkPartitionedAccelerationStructureInstancesInputNV *input, UINT64 *resultSize, UINT64 *scratchSize);
+}

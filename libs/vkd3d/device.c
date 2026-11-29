@@ -174,6 +174,7 @@ static const struct vkd3d_optional_extension_info optional_device_extensions[] =
     VK_EXTENSION(NV_COOPERATIVE_MATRIX_2, NV_cooperative_matrix2),
     VK_EXTENSION_DISABLE_COND(NV_RAY_TRACING_INVOCATION_REORDER, NV_ray_tracing_invocation_reorder, VKD3D_CONFIG_FLAG_STATIC(NO_DXR)),
     VK_EXTENSION_DISABLE_COND(NV_CLUSTER_ACCELERATION_STRUCTURE, NV_cluster_acceleration_structure, VKD3D_CONFIG_FLAG_STATIC(NO_DXR)),
+    VK_EXTENSION_DISABLE_COND(NV_PARTITIONED_ACCELERATION_STRUCTURE, NV_partitioned_acceleration_structure, VKD3D_CONFIG_FLAG_STATIC(NO_DXR)),
     VK_EXTENSION_DISABLE_COND(NV_RAY_TRACING_LINEAR_SWEPT_SPHERES, NV_ray_tracing_linear_swept_spheres, VKD3D_CONFIG_FLAG_STATIC(NO_DXR)),
     VK_EXTENSION(NV_SHADER_ATOMIC_FLOAT16_VECTOR, NV_shader_atomic_float16_vector),
     /* VALVE extensions */
@@ -1812,6 +1813,14 @@ static void vkd3d_physical_device_info_init(struct vkd3d_physical_device_info *i
         vk_prepend_struct(&info->features2, &info->ray_tracing_invocation_reorder_features_nv);
     }
 
+    if (vulkan_info->NV_partitioned_acceleration_structure)
+    {
+        info->ptlas_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PARTITIONED_ACCELERATION_STRUCTURE_FEATURES_NV;
+        info->ptlas_properties.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PARTITIONED_ACCELERATION_STRUCTURE_PROPERTIES_NV;
+        vk_prepend_struct(&info->features2, &info->ptlas_features);
+        vk_prepend_struct(&info->properties2, &info->ptlas_properties);
+    }
+
     if (vulkan_info->NV_cluster_acceleration_structure)
     {
         info->cluster_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CLUSTER_ACCELERATION_STRUCTURE_FEATURES_NV;
@@ -2395,6 +2404,7 @@ static HRESULT vkd3d_init_device_extensions(struct d3d12_device *device,
     {
         vulkan_info->NV_ray_tracing_linear_swept_spheres = false;
         vulkan_info->NV_cluster_acceleration_structure = false;
+        vulkan_info->NV_partitioned_acceleration_structure = false;
     }
 
     vulkan_info->supports_cubin_64bit = vulkan_info->NVX_binary_import && vulkan_info->NVX_image_view_handle &&
@@ -3878,6 +3888,13 @@ HRESULT STDMETHODCALLTYPE d3d12_device_QueryInterface(d3d12_device_iface *iface,
     {
         ID3D12Device15_AddRef(iface);
         *object = iface;
+        return S_OK;
+    }
+
+    if (IsEqualGUID(riid, &IID_ID3D12PartitionedTlasDevice) && d3d12_device_supports_partitioned_tlas(device))
+    {
+        ID3D12Device15_AddRef(iface);
+        *object = &device->ID3D12PartitionedTlasDevice_iface;
         return S_OK;
     }
 
@@ -10708,6 +10725,7 @@ static void d3d12_device_replace_vtable(struct d3d12_device *device)
     }
 }
 
+extern CONST_VTBL struct ID3D12PartitionedTlasDeviceVtbl d3d12_ptlas_device_vtbl;
 extern CONST_VTBL struct ID3D12ClusterDeviceVtbl d3d12_device_vkd3d_ext_vtbl;
 extern CONST_VTBL struct ID3D12DXVKInteropDevice3Vtbl d3d12_dxvk_interop_device_vtbl;
 extern CONST_VTBL struct ID3DLowLatencyDeviceVtbl d3d_low_latency_device_vtbl;
@@ -10808,6 +10826,7 @@ static HRESULT d3d12_device_init(struct d3d12_device *device,
     spinlock_init(&device->low_latency_swapchain_spinlock);
 
     device->ID3D12DeviceExt_iface.lpVtbl = &d3d12_device_vkd3d_ext_vtbl;
+    device->ID3D12PartitionedTlasDevice_iface.lpVtbl = &d3d12_ptlas_device_vtbl;
     device->ID3D12DXVKInteropDevice_iface.lpVtbl = &d3d12_dxvk_interop_device_vtbl;
     device->ID3DLowLatencyDevice_iface.lpVtbl = &d3d_low_latency_device_vtbl;
     device->IAmdExtAntiLagApi_iface.lpVtbl = &d3d_amd_ext_anti_lag_vtbl;
