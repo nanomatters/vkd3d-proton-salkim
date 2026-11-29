@@ -1,6 +1,6 @@
 /*
  * Salkim modifications by Erhan Bilgili on:
- * 2026-09-08, 2026-09-12.
+ * 2026-09-08, 2026-09-12, 2026-11-29.
  * Modification notice added on 2026-09-28.
  *
  * Copyright 2016 Józef Kucia for CodeWeavers
@@ -6369,12 +6369,19 @@ static void vkd3d_create_buffer_srv_heap(vkd3d_cpu_descriptor_va_t desc_va,
 
     if (desc->ViewDimension == D3D12_SRV_DIMENSION_RAYTRACING_ACCELERATION_STRUCTURE)
     {
-        desc_info.type = VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR;
-        if (desc->RaytracingAccelerationStructure.Location)
+        desc_info.type = device->device_info.acceleration_structure_features.accelerationStructure
+                ? VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR : VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        if (desc_info.type == VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR && desc->RaytracingAccelerationStructure.Location)
         {
-            ssbo_range.address = desc->RaytracingAccelerationStructure.Location;
-            ssbo_range.size = 0; /* 0 size is allowed by spec. */
-            desc_info.data.pAddressRange = &ssbo_range;
+            VkAccelerationStructureKHR as = vkd3d_va_map_place_acceleration_structure(&device->memory_allocator.va_map,
+                    device, desc->RaytracingAccelerationStructure.Location, VKD3D_RTAS_KIND_UNKNOWN);
+            if (as)
+            {
+                /* The SRV may be created before a build has placed an AS at this address. */
+                ssbo_range.address = vkd3d_get_acceleration_structure_device_address(device, as);
+                ssbo_range.size = 0;
+                desc_info.data.pAddressRange = &ssbo_range;
+            }
         }
 
         desc_range.address = stack_payload + device->bindless_state.packed_raw_buffer_offset;
