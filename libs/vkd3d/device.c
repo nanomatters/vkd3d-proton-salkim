@@ -10517,6 +10517,12 @@ static void vkd3d_init_shader_extensions(struct d3d12_device *device)
         device->vk_info.shader_extensions[device->vk_info.shader_extension_count++] =
                 VKD3D_SHADER_TARGET_EXTENSION_NV_LINEAR_SWEPT_SPHERES;
     }
+
+    if (d3d12_device_supports_clusters(device))
+    {
+        device->vk_info.shader_extensions[device->vk_info.shader_extension_count++] =
+                VKD3D_SHADER_TARGET_EXTENSION_NV_CLUSTER_ACCELERATION_STRUCTURE;
+    }
 }
 
 static void vkd3d_compute_shader_interface_key(struct d3d12_device *device)
