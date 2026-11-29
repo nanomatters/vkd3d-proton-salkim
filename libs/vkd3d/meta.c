@@ -1,6 +1,6 @@
 /*
  * Salkim modifications by Erhan Bilgili on:
- * 2026-09-01.
+ * 2026-09-01, 2026-11-29.
  * Modification notice added on 2026-09-28.
  *
  * Copyright 2019 Philip Rebohle
@@ -2060,6 +2060,25 @@ void vkd3d_meta_get_predicate_pipeline(struct vkd3d_meta_ops *meta_ops,
     info->data_size = predicate_ops->data_sizes[command_type];
 }
 
+HRESULT vkd3d_get_cluster_references_pipeline(struct d3d12_device *device,
+        VkPipeline *pipeline, VkPipelineLayout *layout)
+{
+    struct vkd3d_meta_ops *ops = &device->meta_ops;
+    VkPushConstantRange range = {VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(struct vkd3d_cluster_references_args)};
+    VkResult vr = VK_SUCCESS;
+
+    pthread_mutex_lock(&device->mutex);
+    if (!ops->cluster_references_pipeline && !ops->cluster_references_layout)
+        vr = vkd3d_meta_create_pipeline_layout(device, 0, NULL, &range, &ops->cluster_references_layout);
+    if (vr == VK_SUCCESS && !ops->cluster_references_pipeline)
+        vr = vkd3d_meta_create_compute_pipeline(device, sizeof(cs_cluster_references), cs_cluster_references,
+                ops->cluster_references_layout, NULL, true, NULL, &ops->cluster_references_pipeline);
+    *pipeline = ops->cluster_references_pipeline;
+    *layout = ops->cluster_references_layout;
+    pthread_mutex_unlock(&device->mutex);
+    return hresult_from_vk_result(vr);
+}
+
 void vkd3d_meta_get_multi_dispatch_indirect_pipeline(struct vkd3d_meta_ops *meta_ops,
         struct vkd3d_multi_dispatch_indirect_info *info)
 {
@@ -2746,6 +2765,10 @@ fail_common:
 
 HRESULT vkd3d_meta_ops_cleanup(struct vkd3d_meta_ops *meta_ops, struct d3d12_device *device)
 {
+    const struct vkd3d_vk_device_procs *vk_procs = &device->vk_procs;
+
+    VK_CALL(vkDestroyPipeline(device->vk_device, meta_ops->cluster_references_pipeline, NULL));
+    VK_CALL(vkDestroyPipelineLayout(device->vk_device, meta_ops->cluster_references_layout, NULL));
     vkd3d_workgraph_ops_cleanup(&meta_ops->workgraph, device);
     vkd3d_sampler_feedback_ops_cleanup(&meta_ops->sampler_feedback_heap, device);
     vkd3d_sampler_feedback_ops_cleanup(&meta_ops->sampler_feedback_legacy, device);

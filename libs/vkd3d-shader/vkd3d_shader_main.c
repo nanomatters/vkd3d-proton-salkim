@@ -1,5 +1,5 @@
 /*
- * Salkim modifications by Erhan Bilgili on 2026-11-28.
+ * Salkim modifications by Erhan Bilgili on 2026-11-28 and 2026-11-29.
  *
  * Copyright 2017 Józef Kucia for CodeWeavers
  *
@@ -876,6 +876,10 @@ void vkd3d_shader_extract_feature_meta(struct vkd3d_shader_code *code)
                 case SpvCapabilityRayQueryPositionFetchKHR:
                     meta |= VKD3D_SHADER_META_FLAG_USES_RAY_QUERY |
                             VKD3D_SHADER_META_FLAG_USES_RAY_TRACING_POSITION_FETCH;
+                    break;
+
+                case SpvCapabilityRayTracingClusterAccelerationStructureNV:
+                    meta |= VKD3D_SHADER_META_FLAG_USES_CLUSTER_AS;
                     break;
 
                 case SpvCapabilityRayTracingPositionFetchKHR:

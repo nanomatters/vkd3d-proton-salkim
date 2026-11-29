@@ -1,4 +1,6 @@
 /*
+ * Salkim modifications by Erhan Bilgili on 2026-11-29.
+ *
  * * Copyright 2021 NVIDIA Corporation
  *
  * This library is free software; you can redistribute it and/or
@@ -137,7 +139,13 @@ static BOOL STDMETHODCALLTYPE d3d12_command_list_vkd3d_ext_VerifyOpacityMicromap
     return as != VK_NULL_HANDLE && (rtas_kind == VKD3D_RTAS_KIND_NON_TLAS || rtas_kind == VKD3D_RTAS_KIND_MUTATED);
 }
 
-CONST_VTBL struct ID3D12GraphicsCommandListExt2Vtbl d3d12_command_list_vkd3d_ext_vtbl =
+static HRESULT STDMETHODCALLTYPE d3d12_command_list_BuildNvapiClusters(d3d12_command_list_vkd3d_ext_iface *iface,
+        const VkClusterAccelerationStructureCommandsInfoNV *commands)
+{
+    return d3d12_command_list_build_clusters(d3d12_command_list_from_ID3D12GraphicsCommandListExt(iface), commands);
+}
+
+CONST_VTBL struct ID3D12ClusterCommandListVtbl d3d12_command_list_vkd3d_ext_vtbl =
 {
     /* IUnknown methods */
     d3d12_command_list_vkd3d_ext_QueryInterface,
@@ -153,5 +161,6 @@ CONST_VTBL struct ID3D12GraphicsCommandListExt2Vtbl d3d12_command_list_vkd3d_ext
 
     /* ID3D12GraphicsCommandListExt2 methods */
     d3d12_command_list_vkd3d_ext_VerifyOpacityMicromapArrayNVAPI,
+    d3d12_command_list_BuildNvapiClusters,
 };
 

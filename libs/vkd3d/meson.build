@@ -1,4 +1,4 @@
-# Modified by Erhan Bilgili for Salkim on 2026-09-01; notice added 2026-09-28.
+# Modified by Erhan Bilgili for Salkim on 2026-09-01 and 2026-11-29; notice added 2026-09-28.
 vkd3d_shaders =[
   'shaders/cs_clear_uav_buffer_float.comp',
   'shaders/cs_clear_uav_buffer_raw.comp',
@@ -15,6 +15,7 @@ vkd3d_shaders =[
   'shaders/cs_clear_uav_image_3d_uint.comp',
   'shaders/cs_emit_nv_memory_decompression_regions.comp',
   'shaders/cs_emit_nv_memory_decompression_workgroups.comp',
+  'shaders/cs_cluster_references.comp',
   'shaders/cs_predicate_command.comp',
   'shaders/cs_resolve_binary_queries.comp',
   'shaders/cs_resolve_predicate.comp',

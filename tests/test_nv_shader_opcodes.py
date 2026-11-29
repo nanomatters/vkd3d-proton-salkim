@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Salkim modifications by Erhan Bilgili on 2026-11-17 and 2026-11-28.
+# Salkim modifications by Erhan Bilgili on 2026-11-17, 2026-11-28 and 2026-11-29.
 
 """Exercise production NVAPI opcode reporting across every feature combination.
 
@@ -65,10 +65,16 @@ struct d3d12_device
         VkPhysicalDeviceRayTracingInvocationReorderFeaturesNV ray_tracing_invocation_reorder_features_nv;
         VkPhysicalDeviceRayTracingPipelineFeaturesKHR ray_tracing_pipeline_features;
         VkPhysicalDeviceRayQueryFeaturesKHR ray_query_features;
+        VkPhysicalDeviceClusterAccelerationStructureFeaturesNV cluster_features;
         VkPhysicalDeviceRayTracingPositionFetchFeaturesKHR ray_tracing_position_fetch_features;
     } device_info;
 };
 typedef struct d3d12_device d3d12_device_vkd3d_ext_iface;
+
+static bool d3d12_device_supports_clusters(const struct d3d12_device *device)
+{
+    return device->device_info.cluster_features.clusterAccelerationStructure;
+}
 
 static struct d3d12_device *d3d12_device_from_ID3D12DeviceExt(d3d12_device_vkd3d_ext_iface *iface)
 {
@@ -92,6 +98,7 @@ MAIN = r"""
             device.device_info.ray_query_features.rayQuery = !!(features & QUERY);
             device.device_info.ray_tracing_position_fetch_features.rayTracingPositionFetch = !!(features & POSITION_FETCH);
             device.device_info.ray_tracing_invocation_reorder_features_nv.rayTracingInvocationReorder = !!(features & SER);
+            device.device_info.cluster_features.clusterAccelerationStructure = !!(features & CLUSTERS);
             supported = features;
             if (features & (SPHERES | LSS))
                 supported |= ANY_GEOMETRY;

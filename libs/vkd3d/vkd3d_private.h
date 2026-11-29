@@ -1,7 +1,8 @@
 /*
  * Salkim modifications by Erhan Bilgili on:
  * 2026-09-01, 2026-09-12, 2026-09-18, 2026-09-19, 2026-09-26,
- * 2026-10-03, 2026-10-10, 2026-11-27, 2026-11-28.
+ * 2026-10-03, 2026-10-10, 2026-11-27, 2026-11-28, 2026-11-29,
+ * 2026-12-01.
  * Modification notice added on 2026-09-28.
  *
  * Copyright 2016 Józef Kucia for CodeWeavers
@@ -231,6 +232,7 @@ struct vkd3d_vulkan_info
     bool NV_raw_access_chains;
     bool NV_cooperative_matrix2;
     bool NV_ray_tracing_invocation_reorder;
+    bool NV_cluster_acceleration_structure;
     bool NV_ray_tracing_linear_swept_spheres;
     bool NV_shader_atomic_float16_vector;
     /* VALVE extensions */
@@ -3028,7 +3030,7 @@ struct vkd3d_rendering_info
 };
 
 /* ID3D12CommandListExt */
-typedef ID3D12GraphicsCommandListExt2 d3d12_command_list_vkd3d_ext_iface;
+typedef ID3D12ClusterCommandList d3d12_command_list_vkd3d_ext_iface;
 
 struct d3d12_rt_state_object;
 
@@ -3194,6 +3196,7 @@ struct d3d12_rtas_batch_state
     D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE build_type;
     D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAGS build_flags;
     bool pending_rtas_work;
+    bool indirect_build_inputs_visible;
 
     VkAccelerationStructureBuildGeometryInfoKHR *build_infos;
     size_t build_info_count;
@@ -5122,6 +5125,16 @@ struct vkd3d_multi_dispatch_indirect_info
     VkPipeline vk_pipeline;
 };
 
+struct vkd3d_cluster_references_args
+{
+    VkDeviceAddress source;
+    VkDeviceAddress count;
+    VkDeviceAddress destination;
+    VkDeviceSize stride;
+    uint32_t limit;
+    uint32_t resolution;
+};
+
 struct vkd3d_multi_dispatch_indirect_args
 {
     VkDeviceAddress indirect_va;
@@ -5308,6 +5321,8 @@ struct vkd3d_meta_ops
     struct vkd3d_query_ops query;
     struct vkd3d_predicate_ops predicate;
     struct vkd3d_execute_indirect_ops execute_indirect;
+    VkPipeline cluster_references_pipeline;
+    VkPipelineLayout cluster_references_layout;
     struct vkd3d_multi_dispatch_indirect_ops multi_dispatch_indirect;
     struct vkd3d_dstorage_ops dstorage;
     struct vkd3d_sampler_feedback_resolve_ops sampler_feedback_heap;
@@ -5353,6 +5368,11 @@ bool vkd3d_meta_get_query_gather_pipeline(struct vkd3d_meta_ops *meta_ops,
 void vkd3d_meta_get_predicate_pipeline(struct vkd3d_meta_ops *meta_ops,
         enum vkd3d_predicate_command_type command_type, struct vkd3d_predicate_command_info *info);
 
+HRESULT vkd3d_get_cluster_references_pipeline(struct d3d12_device *device,
+        VkPipeline *pipeline, VkPipelineLayout *layout);
+HRESULT d3d12_validate_cluster_inputs(struct d3d12_device *device, const VkClusterAccelerationStructureInputInfoNV *input);
+HRESULT d3d12_command_list_build_clusters(struct d3d12_command_list *list,
+        const VkClusterAccelerationStructureCommandsInfoNV *commands);
 void vkd3d_meta_get_multi_dispatch_indirect_pipeline(struct vkd3d_meta_ops *meta_ops,
         struct vkd3d_multi_dispatch_indirect_info *info);
 
@@ -5518,6 +5538,8 @@ struct vkd3d_physical_device_info
     VkPhysicalDevicePresentWait2FeaturesKHR present_wait2_features;
     VkPhysicalDevicePresentTimingFeaturesEXT present_timing_features;
     VkPhysicalDeviceRayTracingInvocationReorderFeaturesNV ray_tracing_invocation_reorder_features_nv;
+    VkPhysicalDeviceClusterAccelerationStructureFeaturesNV cluster_features;
+    VkPhysicalDeviceClusterAccelerationStructurePropertiesNV cluster_properties;
     VkPhysicalDeviceRayTracingLinearSweptSpheresFeaturesNV ray_tracing_linear_swept_spheres_features_nv;
     VkPhysicalDeviceDescriptorHeapFeaturesEXT descriptor_heap_features;
     VkPhysicalDeviceDeviceAddressCommandsFeaturesKHR device_address_commands_features;
@@ -5656,7 +5678,7 @@ struct vkd3d_descriptor_qa_heap_buffer_data;
 struct vkd3d_timestamp_profiler;
 
 /* ID3D12DeviceExt */
-typedef ID3D12DeviceExt5 d3d12_device_vkd3d_ext_iface;
+typedef ID3D12ClusterDevice d3d12_device_vkd3d_ext_iface;
 
 /* ID3D12DXVKInteropDevice */
 typedef ID3D12DXVKInteropDevice3 d3d12_dxvk_interop_device_iface;
@@ -6058,7 +6080,7 @@ struct d3d12_device
          * RT pipeline creation to implement the device-wide enable/disable semantic.
          *
          * The type is UINT64 to ensure atomic operations are correct on 32-bit platforms. */
-        UINT64 global_ray_tracing_pipeline_create_flags;
+        uint32_t nvapi_pipeline_options;
 
         /* Sticky one-way bit: set the first time NVAPI ENABLE_OMM_SUPPORT is observed on this
          * device and never cleared. Drives the dxil-spirv RayQuery legacy-SM execution-mode
@@ -6368,6 +6390,12 @@ static inline bool d3d12_device_use_ssbo_root_descriptors(struct d3d12_device *d
 bool d3d12_device_supports_variable_shading_rate_tier_1(struct d3d12_device *device);
 bool d3d12_device_supports_variable_shading_rate_tier_2(struct d3d12_device *device);
 bool d3d12_device_supports_ray_tracing_tier_1_0(const struct d3d12_device *device);
+static inline bool d3d12_device_supports_clusters(const struct d3d12_device *device)
+{
+    return device->device_info.cluster_features.clusterAccelerationStructure &&
+            d3d12_device_supports_ray_tracing_tier_1_0(device);
+}
+
 UINT d3d12_determine_shading_rate_image_tile_size(struct d3d12_device *device);
 bool d3d12_device_supports_required_subgroup_size_for_stage(
         struct d3d12_device *device, VkShaderStageFlagBits stage);

@@ -1,6 +1,6 @@
 /*
  * Salkim modifications by Erhan Bilgili on:
- * 2026-09-01.
+ * 2026-09-01, 2026-11-29.
  * Modification notice added on 2026-09-28.
  *
  * * Copyright 2021 NVIDIA Corporation
@@ -32,6 +32,8 @@
     typedef UINT64 VkSurfaceKHR;
 #endif 
 
+typedef struct VkClusterAccelerationStructureInputInfoNV VkClusterAccelerationStructureInputInfoNV;
+typedef struct VkClusterAccelerationStructureCommandsInfoNV VkClusterAccelerationStructureCommandsInfoNV;
 typedef struct VkPhysicalDeviceFeatures2 VkPhysicalDeviceFeatures2;
 typedef struct VkPhysicalDevice_T *VkPhysicalDevice;
 typedef struct VkCommandBuffer_T *VkCommandBuffer;
