@@ -1,0 +1,47 @@
+#version 460
+// SPDX-License-Identifier: LGPL-2.1-or-later
+#extension GL_EXT_buffer_reference2 : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+
+layout(local_size_x = 64) in;
+
+layout(buffer_reference, std430, buffer_reference_align = 8) readonly buffer Address { uint64_t value; };
+layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer Count { uint value; };
+struct References { uint count; uint stride; uint64_t addresses; };
+layout(buffer_reference, std430, buffer_reference_align = 8) readonly buffer Source {
+    uint count;
+    uint reserved;
+    uint64_t addresses;
+};
+layout(buffer_reference, std430, buffer_reference_align = 8) writeonly buffer Destination { References records[]; };
+
+layout(push_constant, std430) uniform Arguments {
+    uint64_t source;
+    uint64_t count;
+    Destination destination;
+    uint64_t stride;
+    uint limit;
+    uint resolution;
+} args;
+
+void main() {
+    uint64_t src = args.source;
+    uint64_t countAddress = args.count;
+    if ((args.resolution & 0x10u) != 0u)
+        src = Address(src).value;
+    if ((args.resolution & 0x20u) != 0u)
+        countAddress = Address(countAddress).value;
+    uint count = args.limit;
+    if (countAddress != 0ul)
+        count = min(count, Count(countAddress).value);
+
+    uint step = gl_NumWorkGroups.x * gl_WorkGroupSize.x;
+    for (uint i = gl_GlobalInvocationID.x; i < count;) {
+        Source record = Source(src + uint64_t(i) * args.stride);
+        // D3D12 stores a packed array of addresses. Vulkan requires its stride.
+        args.destination.records[i] = References(record.count, 8u, record.addresses);
+        if (count - i <= step)
+            break;
+        i += step;
+    }
+}

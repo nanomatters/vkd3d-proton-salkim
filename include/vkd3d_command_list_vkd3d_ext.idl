@@ -1,4 +1,6 @@
 /*
+ * Salkim modifications by Erhan Bilgili on 2026-11-29.
+ *
  * * Copyright 2021 NVIDIA Corporation
  *
  * This library is free software; you can redistribute it and/or
@@ -50,4 +52,16 @@ interface ID3D12GraphicsCommandListExt1 : ID3D12GraphicsCommandListExt
 interface ID3D12GraphicsCommandListExt2 : ID3D12GraphicsCommandListExt1
 {
     BOOL VerifyOpacityMicromapArrayNVAPI(D3D12_GPU_VIRTUAL_ADDRESS opacity_micromap_array);
+}
+
+[
+    uuid(27811d5b-eab4-4e57-8288-89d7b65370da),
+    object,
+    local,
+    pointer_default(unique)
+]
+interface ID3D12ClusterCommandList : ID3D12GraphicsCommandListExt2
+{
+    /* GPU records and size outputs follow the D3D12 NVAPI contract. */
+    HRESULT BuildNvapiClusters(const VkClusterAccelerationStructureCommandsInfoNV *commands);
 }

@@ -1,5 +1,5 @@
 /*
- * Salkim modifications by Erhan Bilgili on 2026-09-29, 2026-10-03 and 2026-11-28.
+ * Salkim modifications by Erhan Bilgili on 2026-09-29, 2026-10-03, 2026-11-28 and 2026-11-29.
  * Modification notice added on 2026-10-10.
  *
  * Copyright 2016-2017 Józef Kucia for CodeWeavers
@@ -43,7 +43,8 @@ void test_raytracing_lss_shader_opcode_support(void)
         QUERY = 1u << 3,
         SER = 1u << 4,
         POSITION_FETCH = 1u << 5,
-        ANY_GEOMETRY = 1u << 6,
+        CLUSTERS = 1u << 6,
+        ANY_GEOMETRY = 1u << 7,
     };
     static const struct
     {
@@ -51,6 +52,10 @@ void test_raytracing_lss_shader_opcode_support(void)
     }
     tests[] =
     {
+        {NV_EXTN_OP_RT_GET_CLUSTER_ID, CLUSTERS | PIPELINE},
+        {NV_EXTN_OP_RT_GET_CANDIDATE_CLUSTER_ID, CLUSTERS | QUERY},
+        {NV_EXTN_OP_RT_GET_COMMITTED_CLUSTER_ID, CLUSTERS | QUERY},
+        {NV_EXTN_OP_HIT_OBJECT_GET_CLUSTER_ID, CLUSTERS | PIPELINE | SER},
         {NV_EXTN_OP_RT_TRIANGLE_OBJECT_POSITIONS, POSITION_FETCH | PIPELINE},
         {NV_EXTN_OP_RT_CANDIDATE_TRIANGLE_OBJECT_POSITIONS, POSITION_FETCH | QUERY},
         {NV_EXTN_OP_RT_COMMITTED_TRIANGLE_OBJECT_POSITIONS, POSITION_FETCH | QUERY},
@@ -76,6 +81,7 @@ void test_raytracing_lss_shader_opcode_support(void)
         {NV_EXTN_OP_RT_COMMIT_NONOPAQUE_BUILTIN_PRIMITIVE_HIT, ANY_GEOMETRY | QUERY},
     };
     VkPhysicalDeviceRayTracingLinearSweptSpheresFeaturesNV lss;
+    ID3D12ClusterDevice *cluster_device;
     VkPhysicalDeviceRayTracingPositionFetchFeaturesKHR positions = {0};
     VkPhysicalDeviceRayTracingInvocationReorderFeaturesNV ser;
     VkPhysicalDeviceRayTracingPipelineFeaturesKHR pipeline;
@@ -139,6 +145,11 @@ void test_raytracing_lss_shader_opcode_support(void)
     if (positions.rayTracingPositionFetch &&
             is_vk_device_extension_supported(context.device, VK_KHR_RAY_TRACING_POSITION_FETCH_EXTENSION_NAME))
         supported |= POSITION_FETCH;
+    if (SUCCEEDED(ID3D12Device_QueryInterface(context.device, &IID_ID3D12ClusterDevice, (void **)&cluster_device)))
+    {
+        supported |= CLUSTERS;
+        ID3D12ClusterDevice_Release(cluster_device);
+    }
     if (supported & (SPHERES | LSS))
         supported |= ANY_GEOMETRY;
 

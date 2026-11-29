@@ -1,4 +1,6 @@
 /*
+ * Salkim modifications by Erhan Bilgili on 2026-11-29.
+ *
  * * Copyright 2021 NVIDIA Corporation
  *
  * This library is free software; you can redistribute it and/or
@@ -22,6 +24,7 @@ typedef enum D3D12_VK_EXT_PIPELINE_CREATION_STATE_FLAG
 {
     D3D12_VK_EXT_PIPELINE_CREATION_STATE_FLAGS_NONE = 0x0,
     D3D12_VK_EXT_PIPELINE_CREATION_STATE_FLAGS_ENABLE_OMM_SUPPORT = 0x1,
+    D3D12_VK_EXT_PIPELINE_CREATION_STATE_FLAGS_ENABLE_CLUSTER_SUPPORT = 0x4,
     D3D12_VK_EXT_PIPELINE_CREATION_STATE_FLAGS_ENABLE_SPHERE_SUPPORT = 0x8,
     D3D12_VK_EXT_PIPELINE_CREATION_STATE_FLAGS_ENABLE_LSS_SUPPORT = 0x10,
 } D3D12_VK_EXT_PIPELINE_CREATION_STATE_FLAG;
@@ -235,4 +238,15 @@ interface ID3D12ExtDummyInterface
 {
     /* This is to keep MSVC compilation happy. */
     void dummy(void);
+}
+
+[
+    uuid(dd310f2d-650e-4ff9-b8bd-4a3e52962cc5),
+    object,
+    local,
+    pointer_default(unique)
+]
+interface ID3D12ClusterDevice : ID3D12DeviceExt5
+{
+    HRESULT GetNvapiClusterRequirements(const VkClusterAccelerationStructureInputInfoNV *input, UINT64 *resultSize, UINT64 *scratchSize);
 }

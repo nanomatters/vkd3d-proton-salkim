@@ -1,4 +1,6 @@
 /*
+ * Salkim modifications by Erhan Bilgili on 2026-11-29.
+ *
  * Copyright 2016 Józef Kucia for CodeWeavers
  *
  * This library is free software; you can redistribute it and/or
@@ -212,6 +214,8 @@ VK_DEVICE_EXT_PFN(vkCmdTraceRaysKHR)
 VK_DEVICE_EXT_PFN(vkCmdTraceRaysIndirectKHR)
 
 /* VK_KHR_acceleration_structure */
+VK_DEVICE_EXT_PFN(vkGetClusterAccelerationStructureBuildSizesNV)
+VK_DEVICE_EXT_PFN(vkCmdBuildClusterAccelerationStructureIndirectNV)
 VK_DEVICE_EXT_PFN(vkGetAccelerationStructureBuildSizesKHR)
 VK_DEVICE_EXT_PFN(vkCreateAccelerationStructureKHR)
 VK_DEVICE_EXT_PFN(vkDestroyAccelerationStructureKHR)
