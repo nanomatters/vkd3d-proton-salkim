@@ -2608,7 +2608,9 @@ static HRESULT d3d12_state_object_compile_pipeline_variant(struct d3d12_rt_state
     else if (d3d12_device_uses_descriptor_buffers(object->device))
         flags2.flags |= VK_PIPELINE_CREATE_2_DESCRIPTOR_BUFFER_BIT_EXT;
 
-    if (data->nvapi_options & D3D12_VK_EXT_PIPELINE_CREATION_STATE_FLAGS_ENABLE_CLUSTER_SUPPORT)
+    if ((data->nvapi_options & D3D12_VK_EXT_PIPELINE_CREATION_STATE_FLAGS_ENABLE_CLUSTER_SUPPORT) ||
+            ((object->pipeline_config.Flags & D3D12_RAYTRACING_PIPELINE_FLAG_ALLOW_CLUSTERED_GEOMETRY) &&
+            d3d12_device_supports_clusters(object->device)))
     {
         clusters.allowClusterAccelerationStructure = VK_TRUE;
         vk_prepend_struct(&pipeline_create_info, &clusters);

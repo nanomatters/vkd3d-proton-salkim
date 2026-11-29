@@ -1,6 +1,7 @@
 /*
  * Salkim modifications by Erhan Bilgili on:
- * 2026-09-22, 2026-09-26, 2026-10-03, 2026-10-14, 2026-11-27.
+ * 2026-09-22, 2026-09-26, 2026-10-03, 2026-10-14, 2026-11-27,
+ * 2026-11-29.
  * Modification notice added on 2026-09-28.
  *
  * Copyright 2020 Hans-Kristian Arntzen for Valve Corporation
@@ -1346,6 +1347,17 @@ static int vkd3d_dxil_converter_set_options(dxil_spv_converter converter,
                 shader_fma.supported_float32 = DXIL_SPV_TRUE;
             else if (compiler_args->target_extensions[i] == VKD3D_SHADER_TARGET_EXTENSION_SHADER_FMA_FLOAT64)
                 shader_fma.supported_float64 = DXIL_SPV_TRUE;
+            else if (compiler_args->target_extensions[i] == VKD3D_SHADER_TARGET_EXTENSION_NV_CLUSTER_ACCELERATION_STRUCTURE)
+            {
+                static const dxil_spv_option_ray_tracing_clusters clusters = {
+                    { DXIL_SPV_OPTION_RAY_TRACING_CLUSTERS }, DXIL_SPV_TRUE,
+                };
+                if (dxil_spv_converter_add_option(converter, &clusters.base) != DXIL_SPV_SUCCESS)
+                {
+                    ERR("dxil-spirv does not support RAY_TRACING_CLUSTERS.\n");
+                    return VKD3D_ERROR_NOT_IMPLEMENTED;
+                }
+            }
             else if (compiler_args->target_extensions[i] == VKD3D_SHADER_TARGET_EXTENSION_NV_LINEAR_SWEPT_SPHERES)
             {
                 static const dxil_spv_option_ray_tracing_linear_swept_spheres lss = {
