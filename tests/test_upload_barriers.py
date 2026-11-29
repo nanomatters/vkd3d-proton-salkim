@@ -40,6 +40,7 @@ def generate(source):
     pieces += [MOCKS, block(source,
         "static bool d3d12_resource_barrier_is_read_only_upload("), block(source,
         "static bool d3d12_command_list_check_resource_barrier_read_only_upload("), HANDLER_MOCKS,
+        block(source, "static bool d3d12_command_list_check_resource_barrier_trivial_copy_resource("),
         block(source, "static void STDMETHODCALLTYPE d3d12_command_list_ResourceBarrier("), TESTS]
     return "\n".join(pieces)
 
@@ -76,7 +77,8 @@ struct d3d12_command_list
     } cmd;
     struct d3d12_resource *tracked[8];
     unsigned int tracked_count, vk_queue_flags, validated, breadcrumbs;
-    struct { bool pending_rtas_work; } rtas_batch;
+    struct { bool pending_rtas_work, indirect_build_inputs_visible; } rtas_batch;
+    struct { uint64_t read_after_write_hazard_stages, write_after_read_hazard_stages; } transfer_batch;
     struct
     {
         uint64_t masks[4];
@@ -96,8 +98,7 @@ static void d3d12_command_list_track_resource_usage(struct d3d12_command_list *l
 '''
 
 
-# Compile the complete production dispatcher. Only backend calls and the unrelated
-# deferred-copy optimization are mocked; no barrier loop/filtering is reimplemented.
+# The dispatcher and its upload and deferred-copy paths run against a recording backend.
 HANDLER_MOCKS = r'''
 typedef struct d3d12_command_list d3d12_command_list_iface;
 typedef uint64_t VkAccessFlags2, VkPipelineStageFlags2;
@@ -130,7 +131,6 @@ struct d3d12_command_list_barrier_batch
 #define VKD3D_BREADCRUMB_COMMAND(...) ((void)0)
 #define is_valid_resource_state(state) (++list->validated, true)
 #define d3d12_command_list_mark_as_invalid(...) assert(false)
-#define d3d12_command_list_check_resource_barrier_trivial_copy_resource(...) false
 #define d3d12_command_list_flush_dgc_batch(...) ((void)0)
 #define d3d12_command_list_end_current_render_pass(...) ((void)0)
 #define d3d12_command_list_end_transfer_batch(...) ((void)0)
@@ -293,6 +293,27 @@ static void test_mixed_batches(void)
     }
 }
 
+static void test_indirect_build_input_transitions(void)
+{
+    const D3D12_RESOURCE_STATES before[] = {D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_UNORDERED_ACCESS};
+    const D3D12_RESOURCE_STATES after[] = {D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE};
+    struct d3d12_resource resource = {.heap_properties.Type = D3D12_HEAP_TYPE_DEFAULT};
+
+    for (unsigned int texture = 0; texture < 2; ++texture)
+    for (unsigned int src = 0; src < ARRAY_SIZE(before); ++src)
+    for (unsigned int dst = 0; dst < ARRAY_SIZE(after); ++dst)
+    {
+        struct d3d12_command_list list = new_list(D3D12_COMMAND_LIST_TYPE_DIRECT);
+        D3D12_RESOURCE_BARRIER barrier = transition(&resource, before[src], after[dst]);
+        resource.desc.Dimension = texture ? D3D12_RESOURCE_DIMENSION_TEXTURE2D : D3D12_RESOURCE_DIMENSION_BUFFER;
+        list.rtas_batch.indirect_build_inputs_visible = true;
+        d3d12_command_list_ResourceBarrier(&list, 1, &barrier);
+        assert(list.rtas_batch.indirect_build_inputs_visible == !!(texture || dst));
+        assert(!!list.transfer_batch.read_after_write_hazard_stages == (src == 0));
+        cases++;
+    }
+}
+
 int main(void)
 {
     struct d3d12_resource upload = {.heap_properties.Type = D3D12_HEAP_TYPE_UPLOAD,
@@ -388,6 +409,7 @@ int main(void)
         assert(list.cmd.vk_post_indirect_barrier_commands == list.cmd.vk_command_buffer);
         cases++;
     }
+    test_indirect_build_input_transitions();
     test_mixed_batches();
     printf("Upload barriers: %u cases passed\n", cases);
     return 0;

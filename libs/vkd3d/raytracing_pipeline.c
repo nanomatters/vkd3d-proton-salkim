@@ -1,5 +1,5 @@
 /*
- * Salkim modifications by Erhan Bilgili on 2026-11-28.
+ * Salkim modifications by Erhan Bilgili on 2026-11-28 and 2026-11-29.
  *
  * Copyright 2021 Hans-Kristian Arntzen for Valve Corporation
  *
@@ -424,6 +424,7 @@ struct d3d12_state_object_collection
 
 struct d3d12_rt_state_object_pipeline_data
 {
+    uint32_t nvapi_options;
     /* Map 1:1 with VkShaderModule. */
     struct vkd3d_shader_library_entry_point *entry_points;
     size_t entry_points_size;
@@ -1911,7 +1912,8 @@ static HRESULT d3d12_state_object_compile_pipeline_variant(struct d3d12_rt_state
     struct vkd3d_shader_library_entry_point *entry;
     struct d3d12_rt_state_object_variant *variant;
     const struct D3D12_HIT_GROUP_DESC *hit_group;
-    VkPipelineCreateFlags2 global_rt_create_flags;
+    VkRayTracingPipelineClusterAccelerationStructureCreateInfoNV clusters = {
+            VK_STRUCTURE_TYPE_RAY_TRACING_PIPELINE_CLUSTER_ACCELERATION_STRUCTURE_CREATE_INFO_NV};
     VkPipelineLibraryCreateInfoKHR library_info;
     size_t local_static_sampler_bindings_count;
     size_t local_static_sampler_bindings_size;
@@ -1987,12 +1989,9 @@ static HRESULT d3d12_state_object_compile_pipeline_variant(struct d3d12_rt_state
     variant->local_static_sampler.set_index = compat_global_signature ?
             compat_global_signature->raygen.num_set_layouts : 0;
 
-    global_rt_create_flags = vkd3d_atomic_uint64_load_explicit(
-            &object->device->vendor_hacks.global_ray_tracing_pipeline_create_flags,
-            vkd3d_memory_order_relaxed);
     rtpso_has_omm =
             (object->pipeline_config.Flags & D3D12_RAYTRACING_PIPELINE_FLAG_ALLOW_OPACITY_MICROMAPS) ||
-            (global_rt_create_flags & VK_PIPELINE_CREATE_2_RAY_TRACING_OPACITY_MICROMAP_BIT_KHR);
+            (data->nvapi_options & D3D12_VK_EXT_PIPELINE_CREATION_STATE_FLAGS_ENABLE_OMM_SUPPORT);
 
     for (i = 0; i < data->entry_points_count; i++)
     {
@@ -2561,10 +2560,12 @@ static HRESULT d3d12_state_object_compile_pipeline_variant(struct d3d12_rt_state
         flags2.flags |= VK_PIPELINE_CREATE_2_RAY_TRACING_SKIP_TRIANGLES_BIT_KHR;
     if (object->pipeline_config.Flags & D3D12_RAYTRACING_PIPELINE_FLAG_SKIP_PROCEDURAL_PRIMITIVES)
         flags2.flags |= VK_PIPELINE_CREATE_2_RAY_TRACING_SKIP_AABBS_BIT_KHR;
-    if (object->pipeline_config.Flags & D3D12_RAYTRACING_PIPELINE_FLAG_ALLOW_OPACITY_MICROMAPS)
+    if (rtpso_has_omm)
         flags2.flags |= VK_PIPELINE_CREATE_2_RAY_TRACING_OPACITY_MICROMAP_BIT_KHR;
 
-    flags2.flags |= global_rt_create_flags;
+    if (data->nvapi_options & (D3D12_VK_EXT_PIPELINE_CREATION_STATE_FLAGS_ENABLE_SPHERE_SUPPORT |
+            D3D12_VK_EXT_PIPELINE_CREATION_STATE_FLAGS_ENABLE_LSS_SUPPORT))
+        flags2.flags |= VK_PIPELINE_CREATE_2_RAY_TRACING_ALLOW_SPHERES_AND_LINEAR_SWEPT_SPHERES_BIT_NV;
 
     library_info.sType = VK_STRUCTURE_TYPE_PIPELINE_LIBRARY_CREATE_INFO_KHR;
     library_info.pNext = NULL;
@@ -2607,6 +2608,11 @@ static HRESULT d3d12_state_object_compile_pipeline_variant(struct d3d12_rt_state
     else if (d3d12_device_uses_descriptor_buffers(object->device))
         flags2.flags |= VK_PIPELINE_CREATE_2_DESCRIPTOR_BUFFER_BIT_EXT;
 
+    if (data->nvapi_options & D3D12_VK_EXT_PIPELINE_CREATION_STATE_FLAGS_ENABLE_CLUSTER_SUPPORT)
+    {
+        clusters.allowClusterAccelerationStructure = VK_TRUE;
+        vk_prepend_struct(&pipeline_create_info, &clusters);
+    }
     if (flags2.flags)
         vk_prepend_struct(&pipeline_create_info, &flags2);
 
@@ -2730,6 +2736,8 @@ static HRESULT d3d12_state_object_init(struct d3d12_rt_state_object *object,
     }
 
     memset(&data, 0, sizeof(data));
+    data.nvapi_options = vkd3d_atomic_uint32_load_explicit(
+            &device->vendor_hacks.nvapi_pipeline_options, vkd3d_memory_order_relaxed);
 
     if (FAILED(hr = d3d12_state_object_parse_subobjects(object, desc, parent, &data)))
         goto fail;

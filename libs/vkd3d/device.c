@@ -1,7 +1,7 @@
 /*
  * Salkim modifications by Erhan Bilgili on:
  * 2026-09-11, 2026-09-26, 2026-09-30, 2026-10-03, 2026-10-14, 2026-10-30,
- * 2026-11-03, 2026-11-28.
+ * 2026-11-03, 2026-11-28, 2026-11-29.
  * Modification notice added on 2026-09-28.
  *
  * Copyright 2016 Józef Kucia for CodeWeavers
@@ -173,6 +173,7 @@ static const struct vkd3d_optional_extension_info optional_device_extensions[] =
     VK_EXTENSION(NV_RAW_ACCESS_CHAINS, NV_raw_access_chains),
     VK_EXTENSION(NV_COOPERATIVE_MATRIX_2, NV_cooperative_matrix2),
     VK_EXTENSION_DISABLE_COND(NV_RAY_TRACING_INVOCATION_REORDER, NV_ray_tracing_invocation_reorder, VKD3D_CONFIG_FLAG_STATIC(NO_DXR)),
+    VK_EXTENSION_DISABLE_COND(NV_CLUSTER_ACCELERATION_STRUCTURE, NV_cluster_acceleration_structure, VKD3D_CONFIG_FLAG_STATIC(NO_DXR)),
     VK_EXTENSION_DISABLE_COND(NV_RAY_TRACING_LINEAR_SWEPT_SPHERES, NV_ray_tracing_linear_swept_spheres, VKD3D_CONFIG_FLAG_STATIC(NO_DXR)),
     VK_EXTENSION(NV_SHADER_ATOMIC_FLOAT16_VECTOR, NV_shader_atomic_float16_vector),
     /* VALVE extensions */
@@ -1811,6 +1812,14 @@ static void vkd3d_physical_device_info_init(struct vkd3d_physical_device_info *i
         vk_prepend_struct(&info->features2, &info->ray_tracing_invocation_reorder_features_nv);
     }
 
+    if (vulkan_info->NV_cluster_acceleration_structure)
+    {
+        info->cluster_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CLUSTER_ACCELERATION_STRUCTURE_FEATURES_NV;
+        info->cluster_properties.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CLUSTER_ACCELERATION_STRUCTURE_PROPERTIES_NV;
+        vk_prepend_struct(&info->features2, &info->cluster_features);
+        vk_prepend_struct(&info->properties2, &info->cluster_properties);
+    }
+
     if (vulkan_info->NV_ray_tracing_linear_swept_spheres)
     {
         info->ray_tracing_linear_swept_spheres_features_nv.sType =
@@ -1897,6 +1906,18 @@ static void vkd3d_physical_device_info_init(struct vkd3d_physical_device_info *i
 
     VK_CALL(vkGetPhysicalDeviceFeatures2(device->vk_physical_device, &info->features2));
     VK_CALL(vkGetPhysicalDeviceProperties2(device->vk_physical_device, &info->properties2));
+
+    /* NVAPI publishes fixed size and alignment guarantees to applications. */
+    if (!info->features2.features.shaderInt64 || !info->ray_tracing_pipeline_features.rayTracingPipeline ||
+            info->cluster_properties.maxVerticesPerCluster < 256 ||
+            info->cluster_properties.maxTrianglesPerCluster < 256 ||
+            info->cluster_properties.maxClusterGeometryIndex < 0xffffff ||
+            info->cluster_properties.clusterByteAlignment > 128 ||
+            info->cluster_properties.clusterTemplateByteAlignment > 32 ||
+            info->cluster_properties.clusterTemplateBoundsByteAlignment > 32 ||
+            info->cluster_properties.clusterBottomLevelByteAlignment > D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BYTE_ALIGNMENT ||
+            info->cluster_properties.clusterScratchByteAlignment > D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BYTE_ALIGNMENT)
+        info->cluster_features.clusterAccelerationStructure = VK_FALSE;
 
     info->supports_opacity_micromap = info->opacity_micromap_features.micromap;
 
@@ -2371,7 +2392,10 @@ static HRESULT vkd3d_init_device_extensions(struct d3d12_device *device,
 
     if (!vulkan_info->KHR_ray_tracing_pipeline || !vulkan_info->KHR_acceleration_structure ||
             !vulkan_info->KHR_deferred_host_operations)
+    {
         vulkan_info->NV_ray_tracing_linear_swept_spheres = false;
+        vulkan_info->NV_cluster_acceleration_structure = false;
+    }
 
     vulkan_info->supports_cubin_64bit = vulkan_info->NVX_binary_import && vulkan_info->NVX_image_view_handle &&
             get_spec_version(vk_extensions, count, VK_NVX_BINARY_IMPORT_EXTENSION_NAME) >= 2 &&
@@ -3862,7 +3886,8 @@ HRESULT STDMETHODCALLTYPE d3d12_device_QueryInterface(d3d12_device_iface *iface,
             || IsEqualGUID(riid, &IID_ID3D12DeviceExt2)
             || IsEqualGUID(riid, &IID_ID3D12DeviceExt3)
             || IsEqualGUID(riid, &IID_ID3D12DeviceExt4)
-            || IsEqualGUID(riid, &IID_ID3D12DeviceExt5))
+            || IsEqualGUID(riid, &IID_ID3D12DeviceExt5)
+            || (IsEqualGUID(riid, &IID_ID3D12ClusterDevice) && d3d12_device_supports_clusters(device)))
     {
         d3d12_device_vkd3d_ext_AddRef(&device->ID3D12DeviceExt_iface);
         *object = &device->ID3D12DeviceExt_iface;
@@ -10683,7 +10708,7 @@ static void d3d12_device_replace_vtable(struct d3d12_device *device)
     }
 }
 
-extern CONST_VTBL struct ID3D12DeviceExt5Vtbl d3d12_device_vkd3d_ext_vtbl;
+extern CONST_VTBL struct ID3D12ClusterDeviceVtbl d3d12_device_vkd3d_ext_vtbl;
 extern CONST_VTBL struct ID3D12DXVKInteropDevice3Vtbl d3d12_dxvk_interop_device_vtbl;
 extern CONST_VTBL struct ID3DLowLatencyDeviceVtbl d3d_low_latency_device_vtbl;
 extern CONST_VTBL struct IAmdExtAntiLagApiVtbl d3d_amd_ext_anti_lag_vtbl;
@@ -10769,9 +10794,7 @@ static HRESULT d3d12_device_init(struct d3d12_device *device,
 
     device->adapter_luid = create_info->adapter_luid;
     device->removed_reason = S_OK;
-    vkd3d_atomic_uint64_store_explicit(
-            &device->vendor_hacks.global_ray_tracing_pipeline_create_flags, 0,
-            vkd3d_memory_order_relaxed);
+    device->vendor_hacks.nvapi_pipeline_options = 0;
 
     device->vk_device = VK_NULL_HANDLE;
 
@@ -11092,6 +11115,12 @@ bool d3d12_device_validate_shader_meta(struct d3d12_device *device, const struct
             ERR("Missing sufficient features to expose WMMA FP8.\n");
             return false;
         }
+    }
+
+    if ((meta->flags & VKD3D_SHADER_META_FLAG_USES_CLUSTER_AS) && !d3d12_device_supports_clusters(device))
+    {
+        WARN("Shader %016"PRIx64" requires unsupported ray tracing clusters.\n", meta->hash);
+        return false;
     }
 
     if ((meta->flags & VKD3D_SHADER_META_FLAG_USES_RAY_TRACING_POSITION_FETCH) &&

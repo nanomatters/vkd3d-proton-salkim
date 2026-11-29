@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # Copyright 2026 Erhan Bilgili
 # SPDX-License-Identifier: LGPL-2.1-or-later
-"""Record enhanced ClearUAV and constant-buffer barriers using production code.
+"""Record ClearUAV, shader-resource and indirect AS build barriers using production code.
 
 No GPU is needed. The test uses the real synchronization conversion, clear
 tracking and barrier handlers with stubbed resource and layout helpers.
@@ -40,7 +40,7 @@ def generate(source, revision=None):
     idl = read_repo_file("include/vkd3d_d3d12.idl", revision)
     header = read_repo_file("libs/vkd3d/vkd3d_private.h", revision)
     pieces = [PREFIX]
-    for kind, names in (("enum", ("D3D12_BARRIER_LAYOUT", "D3D12_BARRIER_SYNC", "D3D12_BARRIER_ACCESS",
+    for kind, names in (("enum", ("D3D12_RESOURCE_STATES", "D3D12_BARRIER_LAYOUT", "D3D12_BARRIER_SYNC", "D3D12_BARRIER_ACCESS",
                                  "D3D12_TEXTURE_BARRIER_FLAGS")),
                         ("struct", ("D3D12_BARRIER_SUBRESOURCE_RANGE", "D3D12_GLOBAL_BARRIER",
                                    "D3D12_TEXTURE_BARRIER", "D3D12_BUFFER_BARRIER"))):
@@ -53,6 +53,7 @@ def generate(source, revision=None):
         ("void ", "d3d12_command_list_register_clear_uav_pending"),
         ("void ", "d3d12_command_list_consume_clear_uav_global_barrier"),
         ("void ", "d3d12_command_list_consume_clear_uav_barrier_batch"),
+        ("static void ", "vk_access_and_stage_flags_from_d3d12_resource_state"),
         ("static VkPipelineStageFlags2 ", "vk_stage_flags_from_d3d12_barrier"),
         ("static VkAccessFlags2 ", "vk_access_flags_from_d3d12_barrier"),
         ("static VkPipelineStageFlags2 ", "vk_sanitize_stage_flags_for_access"),
@@ -62,6 +63,11 @@ def generate(source, revision=None):
         ("static void ", "d3d12_command_list_process_enhanced_barrier_texture"),
     ):
         pieces.append(block(source, prefix + name + "("))
+    if "static void d3d12_command_list_begin_indirect_as_build(" in source:
+        pieces.append("#define TEST_INDIRECT_AS_BUILDS")
+        for name in ("d3d12_command_list_flush_rtas_barrier", "d3d12_cluster_build_barrier",
+                     "d3d12_command_list_begin_indirect_as_build"):
+            pieces.append(block(source, "static void " + name + "("))
     return "\n".join(pieces + [TESTS])
 
 
@@ -101,11 +107,15 @@ struct d3d12_resource
     const struct vkd3d_format *format;
     struct { VkImage vk_image; } res;
 };
+struct vkd3d_vk_device_procs { PFN_vkCmdPipelineBarrier2 vkCmdPipelineBarrier2; };
 struct d3d12_device
 {
+    struct vkd3d_vk_device_procs vk_procs;
+    bool ray_tracing;
     struct { unsigned int flags; } bindless_state;
     struct
     {
+        struct { bool clusterAccelerationStructure; } cluster_features;
         struct { bool attachmentFragmentShadingRate; } fragment_shading_rate_features;
         struct { bool deviceGeneratedCommands; } device_generated_commands_features;
     } device_info;
@@ -121,7 +131,7 @@ struct d3d12_command_list
         bool observes_indirect_argument_barrier;
         struct d3d12_command_list_clear_uav_tracking clear_uav;
     } cmd;
-    struct { bool pending_rtas_work; } rtas_batch;
+    struct { bool pending_rtas_work, indirect_build_inputs_visible; } rtas_batch;
 };
 struct d3d12_command_list_barrier_batch
 {
@@ -134,7 +144,13 @@ struct d3d12_command_list_barrier_batch
 #define d3d12_resource_desc_get_layer_count(d) ((d)->DepthOrArraySize)
 #define impl_from_ID3D12Resource(r) (r)
 #define d3d12_device_supports_unified_layouts(d) true
-#define d3d12_device_supports_ray_tracing_tier_1_0(d) false
+#define d3d12_device_supports_ray_tracing_tier_1_0(d) ((d)->ray_tracing)
+#define d3d12_command_list_get_depth_stencil_resource_layout(...) VK_IMAGE_LAYOUT_GENERAL
+#define d3d12_command_list_check_render_pass_validation(...) ((void)0)
+#define d3d12_command_list_flush_dgc_batch(...) ((void)0)
+#define d3d12_command_list_end_current_render_pass(...) ((void)0)
+#define d3d12_command_list_end_transfer_batch(...) ((void)0)
+#define VK_CALL(call) vk_procs->call
 #define d3d12_device_prefers_render_pass_resolves(d) false
 #define d3d12_barrier_invalidates_indirect_arguments(...) false
 #define d3d12_resource_may_alias_other_resources(...) false
@@ -317,8 +333,127 @@ static void test_constant_buffer_access(void)
             cbv, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT) == uniform);
 }
 
+static void test_shader_resource_access(void)
+{
+    struct d3d12_device device = {.ray_tracing = true};
+    struct d3d12_command_list list = {.device = &device, .vk_queue_flags = VK_QUEUE_COMPUTE_BIT};
+    struct d3d12_resource resource = {0};
+    VkPipelineStageFlags2 stages;
+    VkAccessFlags2 access;
+
+    for (unsigned int features = 0; features < 2; ++features)
+    {
+        device.device_info.cluster_features.clusterAccelerationStructure = (features & 1) != 0;
+        for (unsigned int texture = 0; texture < 2; ++texture)
+        {
+            resource.texture = texture;
+            stages = access = 0;
+            vk_access_and_stage_flags_from_d3d12_resource_state(&list, &resource,
+                    D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, list.vk_queue_flags, &stages, &access);
+            assert(stages & VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR);
+            assert(access == VK_ACCESS_2_SHADER_READ_BIT);
+        }
+        assert(vk_access_flags_from_d3d12_barrier(&list, D3D12_BARRIER_SYNC_ALL,
+                D3D12_BARRIER_ACCESS_SHADER_RESOURCE, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT) == VK_ACCESS_2_SHADER_READ_BIT);
+        assert(vk_access_flags_from_d3d12_barrier(&list, D3D12_BARRIER_SYNC_BUILD_RAYTRACING_ACCELERATION_STRUCTURE,
+                D3D12_BARRIER_ACCESS_SHADER_RESOURCE, VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR) == VK_ACCESS_2_SHADER_READ_BIT);
+        assert(vk_access_flags_from_d3d12_barrier(&list, D3D12_BARRIER_SYNC_EXECUTE_INDIRECT,
+                D3D12_BARRIER_ACCESS_INDIRECT_ARGUMENT, VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT) & VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT);
+    }
+}
+
+#ifdef TEST_INDIRECT_AS_BUILDS
+static VkMemoryBarrier2 build_barrier;
+static unsigned int build_barrier_count;
+
+static VKAPI_ATTR void VKAPI_CALL record_build_barrier(VkCommandBuffer command_buffer, const VkDependencyInfo *info)
+{
+    assert(info->memoryBarrierCount == 1);
+    build_barrier = info->pMemoryBarriers[0];
+    ++build_barrier_count;
+}
+
+static void test_indirect_build_barrier(void)
+{
+    struct d3d12_device device = {.vk_procs = {.vkCmdPipelineBarrier2 = record_build_barrier}};
+    struct d3d12_command_list list = {.device = &device};
+    const VkPipelineStageFlags2 build = VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR;
+    const VkAccessFlags2 read = VK_ACCESS_2_ACCELERATION_STRUCTURE_READ_BIT_KHR;
+    const VkAccessFlags2 write = VK_ACCESS_2_ACCELERATION_STRUCTURE_WRITE_BIT_KHR;
+
+    for (unsigned int pending = 0; pending < 2; ++pending)
+    {
+        build_barrier_count = 0;
+        list.rtas_batch.indirect_build_inputs_visible = false;
+        list.rtas_batch.pending_rtas_work = pending;
+        d3d12_command_list_begin_indirect_as_build(&list);
+        assert(build_barrier_count == 1 && !list.rtas_batch.pending_rtas_work);
+        assert(build_barrier.srcStageMask == build);
+        assert(build_barrier.srcAccessMask == (pending ? write : 0));
+        assert(build_barrier.dstStageMask == (build | (pending ? VK_PIPELINE_STAGE_2_RAY_TRACING_SHADER_BIT_KHR : 0)));
+        assert(build_barrier.dstAccessMask == (VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT | (pending ? read | write : 0)));
+
+        list.rtas_batch.pending_rtas_work = pending;
+        d3d12_command_list_begin_indirect_as_build(&list);
+        assert(build_barrier_count == 1 + pending && !list.rtas_batch.pending_rtas_work);
+        if (pending)
+            assert(build_barrier.dstAccessMask == (read | write));
+    }
+}
+
+static void test_indirect_build_input_publication(void)
+{
+    struct d3d12_device device = {.ray_tracing = true, .vk_procs = {.vkCmdPipelineBarrier2 = record_build_barrier}};
+    struct d3d12_command_list list = {.device = &device, .vk_queue_flags = VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT};
+    const struct vkd3d_format format = {VK_IMAGE_ASPECT_COLOR_BIT};
+    struct d3d12_resource resource = {.format = &format, .desc = {.MipLevels = 1, .DepthOrArraySize = 1}};
+
+    for (unsigned int route = 0; route < 3; ++route)
+    for (unsigned int scope = 0; scope < 3; ++scope)
+    {
+        struct d3d12_command_list_barrier_batch batch = {0};
+        D3D12_GLOBAL_BARRIER g = {D3D12_BARRIER_SYNC_COPY,
+            scope == 0 ? D3D12_BARRIER_SYNC_BUILD_RAYTRACING_ACCELERATION_STRUCTURE :
+            scope == 1 ? D3D12_BARRIER_SYNC_ALL : D3D12_BARRIER_SYNC_COMPUTE_SHADING,
+            D3D12_BARRIER_ACCESS_COPY_DEST, D3D12_BARRIER_ACCESS_SHADER_RESOURCE};
+        bool publishes_arguments = route != 2 && scope != 2;
+        resource.texture = route == 2;
+        list.rtas_batch.indirect_build_inputs_visible = true;
+        build_barrier_count = 0;
+        if (route == 0)
+            d3d12_command_list_process_enhanced_barrier_global(&list, &batch, &g);
+        else if (route == 1)
+        {
+            D3D12_BUFFER_BARRIER buffer = {g.SyncBefore, g.SyncAfter, g.AccessBefore, g.AccessAfter,
+                &resource, 0, UINT64_MAX};
+            d3d12_command_list_process_enhanced_barrier_buffer(&list, &batch, &buffer);
+        }
+        else
+        {
+            D3D12_TEXTURE_BARRIER texture = {.SyncBefore = g.SyncBefore, .SyncAfter = g.SyncAfter,
+                .AccessBefore = g.AccessBefore, .AccessAfter = g.AccessAfter, .pResource = &resource,
+                .LayoutBefore = D3D12_BARRIER_LAYOUT_COPY_DEST, .LayoutAfter = D3D12_BARRIER_LAYOUT_SHADER_RESOURCE,
+                .Subresources = {.NumMipLevels = 1, .NumArraySlices = 1, .NumPlanes = 1}};
+            d3d12_command_list_process_enhanced_barrier_texture(&list, &batch, &texture);
+            assert(batch.image_count == 1 && !(batch.images[0].dstAccessMask & VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT));
+        }
+        assert(!(batch.vk_memory_barrier.dstAccessMask & VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT));
+        d3d12_command_list_begin_indirect_as_build(&list);
+        assert(build_barrier_count == (unsigned int)publishes_arguments);
+        if (publishes_arguments)
+            assert(build_barrier.dstAccessMask == VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT);
+    }
+}
+
+#endif
+
 int main(void)
 {
+    test_shader_resource_access();
+#ifdef TEST_INDIRECT_AS_BUILDS
+    test_indirect_build_barrier();
+    test_indirect_build_input_publication();
+#endif
     test_texture_clear_ranges();
     test_constant_buffer_access();
     for (unsigned int route = 0; route < 4; route++)

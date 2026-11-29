@@ -1,6 +1,6 @@
 /*
  * Salkim modifications by Erhan Bilgili on:
- * 2026-09-01, 2026-09-19, 2026-10-03, 2026-10-04, 2026-11-28.
+ * 2026-09-01, 2026-09-19, 2026-10-03, 2026-10-04, 2026-11-28, 2026-11-29.
  * Modification notice added on 2026-09-28.
  *
  * * Copyright 2021 NVIDIA Corporation
@@ -449,70 +449,28 @@ static BOOL STDMETHODCALLTYPE d3d12_device_vkd3d_ext_SetCreatePipelineStateFlags
         D3D12_VK_EXT_PIPELINE_CREATION_STATE_FLAG pipeline_state_flags)
 {
     struct d3d12_device *device = d3d12_device_from_ID3D12DeviceExt(iface);
-    VKD3D_UNUSED VkPipelineCreateFlags2 ray_tracing_pipeline_create_flags;
-    bool enable_opacity_micromap, enable_spheres, enable_lss;
+    TRACE("iface %p, pipeline state flags %#x.\n", iface, pipeline_state_flags);
 
-    TRACE("iface %p, pipeline_state_flags %d.\n", iface, pipeline_state_flags);
-
-    enable_opacity_micromap = (pipeline_state_flags & D3D12_VK_EXT_PIPELINE_CREATION_STATE_FLAGS_ENABLE_OMM_SUPPORT) != 0;
-    enable_spheres = (pipeline_state_flags & D3D12_VK_EXT_PIPELINE_CREATION_STATE_FLAGS_ENABLE_SPHERE_SUPPORT) != 0;
-    enable_lss = (pipeline_state_flags & D3D12_VK_EXT_PIPELINE_CREATION_STATE_FLAGS_ENABLE_LSS_SUPPORT) != 0;
-
-    if (enable_spheres && !device->device_info.ray_tracing_linear_swept_spheres_features_nv.spheres)
-    {
-        ERR("Ray tracing spheres primitive is not supported.\n");
+    if ((pipeline_state_flags & D3D12_VK_EXT_PIPELINE_CREATION_STATE_FLAGS_ENABLE_CLUSTER_SUPPORT) &&
+            !d3d12_device_supports_clusters(device))
         return FALSE;
-    }
-
-    if (enable_lss && !device->device_info.ray_tracing_linear_swept_spheres_features_nv.linearSweptSpheres)
-    {
-        ERR("Ray tracing LSS primitive is not supported.\n");
+    if ((pipeline_state_flags & D3D12_VK_EXT_PIPELINE_CREATION_STATE_FLAGS_ENABLE_SPHERE_SUPPORT) &&
+            !device->device_info.ray_tracing_linear_swept_spheres_features_nv.spheres)
         return FALSE;
-    }
-
-    if (enable_opacity_micromap)
+    if ((pipeline_state_flags & D3D12_VK_EXT_PIPELINE_CREATION_STATE_FLAGS_ENABLE_LSS_SUPPORT) &&
+            !device->device_info.ray_tracing_linear_swept_spheres_features_nv.linearSweptSpheres)
+        return FALSE;
+    if (pipeline_state_flags & D3D12_VK_EXT_PIPELINE_CREATION_STATE_FLAGS_ENABLE_OMM_SUPPORT)
     {
         if (!device->device_info.supports_opacity_micromap)
-        {
-            ERR("Opacity micromap is not supported.\n");
             return FALSE;
-        }
-
-        ray_tracing_pipeline_create_flags = vkd3d_atomic_uint64_or(&device->vendor_hacks.global_ray_tracing_pipeline_create_flags,
-                VK_PIPELINE_CREATE_2_RAY_TRACING_OPACITY_MICROMAP_BIT_KHR, vkd3d_memory_order_relaxed) |
-                VK_PIPELINE_CREATE_2_RAY_TRACING_OPACITY_MICROMAP_BIT_KHR;
-
-        /* Set force_ray_query_omm to true the first time ENABLE_OMM_SUPPORT is set.
-         * This causes any RayQuery shader with SM < 6.9 to consult the OMM.
-         * 1. NVAPI has no way to opt into the OMM on the RayQuery.
-         * 2. Treated as a sticky bit to deal with possible race conditions where the bit is
-         *    set after a PSO using RayQuery has already been created.
-         * 3. There is a small possibility that a PSO could be created with a RayQuery before
-         *    ENABLE_OMM_SUPPORT is set; in that window the RayQuery will not consult the OMM. */
+        /* Older inline ray queries have no per-shader OMM opt-in. Preserve
+         * their opt-in after the first pipeline to request micromaps. */
         vkd3d_atomic_uint32_or(&device->vendor_hacks.force_ray_query_omm, 1u, vkd3d_memory_order_relaxed);
     }
-    else
-    {
-        ray_tracing_pipeline_create_flags = vkd3d_atomic_uint64_and(&device->vendor_hacks.global_ray_tracing_pipeline_create_flags,
-                ~VK_PIPELINE_CREATE_2_RAY_TRACING_OPACITY_MICROMAP_BIT_KHR, vkd3d_memory_order_relaxed) &
-                ~VK_PIPELINE_CREATE_2_RAY_TRACING_OPACITY_MICROMAP_BIT_KHR;
-    }
 
-    if (enable_spheres || enable_lss)
-    {
-        ray_tracing_pipeline_create_flags = vkd3d_atomic_uint64_or(&device->vendor_hacks.global_ray_tracing_pipeline_create_flags,
-                VK_PIPELINE_CREATE_2_RAY_TRACING_ALLOW_SPHERES_AND_LINEAR_SWEPT_SPHERES_BIT_NV, vkd3d_memory_order_relaxed) |
-                VK_PIPELINE_CREATE_2_RAY_TRACING_ALLOW_SPHERES_AND_LINEAR_SWEPT_SPHERES_BIT_NV;
-    }
-    else
-    {
-        ray_tracing_pipeline_create_flags = vkd3d_atomic_uint64_and(&device->vendor_hacks.global_ray_tracing_pipeline_create_flags,
-                ~VK_PIPELINE_CREATE_2_RAY_TRACING_ALLOW_SPHERES_AND_LINEAR_SWEPT_SPHERES_BIT_NV, vkd3d_memory_order_relaxed) &
-                ~VK_PIPELINE_CREATE_2_RAY_TRACING_ALLOW_SPHERES_AND_LINEAR_SWEPT_SPHERES_BIT_NV;
-    }
-
-    TRACE("flags %#"PRIx64".\n", ray_tracing_pipeline_create_flags);
-
+    vkd3d_atomic_uint32_store_explicit(&device->vendor_hacks.nvapi_pipeline_options,
+            pipeline_state_flags, vkd3d_memory_order_relaxed);
     return TRUE;
 }
 
@@ -769,6 +727,18 @@ static BOOL STDMETHODCALLTYPE d3d12_device_vkd3d_ext_IsNvShaderExtnOpCodeSupport
         case NV_EXTN_OP_HIT_OBJECT_MAKE_NOP:
             return ser_features->rayTracingInvocationReorder ? TRUE : FALSE;
 
+        case NV_EXTN_OP_RT_GET_CLUSTER_ID:
+            return d3d12_device_supports_clusters(device) &&
+                    device->device_info.ray_tracing_pipeline_features.rayTracingPipeline;
+        case NV_EXTN_OP_RT_GET_CANDIDATE_CLUSTER_ID:
+        case NV_EXTN_OP_RT_GET_COMMITTED_CLUSTER_ID:
+            return d3d12_device_supports_clusters(device) &&
+                    device->device_info.ray_query_features.rayQuery;
+        case NV_EXTN_OP_HIT_OBJECT_GET_CLUSTER_ID:
+            return d3d12_device_supports_clusters(device) &&
+                    device->device_info.ray_tracing_pipeline_features.rayTracingPipeline &&
+                    ser_features->rayTracingInvocationReorder;
+
         case NV_EXTN_OP_RT_TRIANGLE_OBJECT_POSITIONS:
             return device->device_info.ray_tracing_position_fetch_features.rayTracingPositionFetch &&
                     device->device_info.ray_tracing_pipeline_features.rayTracingPipeline;
@@ -870,7 +840,62 @@ static HRESULT STDMETHODCALLTYPE d3d12_device_vkd3d_ext_SetNvShaderExtnSlotSpace
     return S_OK;
 }
 
-CONST_VTBL struct ID3D12DeviceExt5Vtbl d3d12_device_vkd3d_ext_vtbl =
+HRESULT d3d12_validate_cluster_inputs(struct d3d12_device *device, const VkClusterAccelerationStructureInputInfoNV *input)
+{
+    const struct vkd3d_format *vertex;
+
+    if ((input->flags & VK_BUILD_ACCELERATION_STRUCTURE_ALLOW_CLUSTER_OPACITY_MICROMAPS_BIT_NV) &&
+            !device->device_info.supports_opacity_micromap)
+        return E_NOTIMPL;
+
+    switch (input->opType)
+    {
+        case VK_CLUSTER_ACCELERATION_STRUCTURE_OP_TYPE_BUILD_TRIANGLE_CLUSTER_NV:
+        case VK_CLUSTER_ACCELERATION_STRUCTURE_OP_TYPE_BUILD_TRIANGLE_CLUSTER_TEMPLATE_NV:
+        case VK_CLUSTER_ACCELERATION_STRUCTURE_OP_TYPE_INSTANTIATE_TRIANGLE_CLUSTER_NV:
+            vertex = vkd3d_get_format(device, vkd3d_get_dxgi_format(input->opInput.pTriangleClusters->vertexFormat), false);
+            if (!vertex || !(vertex->vk_format_features_buffer & VK_FORMAT_FEATURE_ACCELERATION_STRUCTURE_VERTEX_BUFFER_BIT_KHR))
+                return E_INVALIDARG;
+            break;
+        default:
+            break;
+    }
+    return S_OK;
+}
+
+static HRESULT STDMETHODCALLTYPE d3d12_device_GetNvapiClusterRequirements(d3d12_device_vkd3d_ext_iface *iface,
+        const VkClusterAccelerationStructureInputInfoNV *input, UINT64 *result_size, UINT64 *scratch_size)
+{
+    struct d3d12_device *device = d3d12_device_from_ID3D12DeviceExt(iface);
+    const struct vkd3d_vk_device_procs *vk_procs = &device->vk_procs;
+    VkAccelerationStructureBuildSizesInfoKHR sizes = {VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_SIZES_INFO_KHR};
+    VkClusterAccelerationStructureInputInfoNV size_query;
+    HRESULT hr;
+
+    if (!input || !result_size || !scratch_size)
+        return E_INVALIDARG;
+    if (FAILED(hr = d3d12_validate_cluster_inputs(device, input)))
+        return hr;
+
+    VK_CALL(vkGetClusterAccelerationStructureBuildSizesNV(device->vk_device, input, &sizes));
+    *result_size = input->opMode == VK_CLUSTER_ACCELERATION_STRUCTURE_OP_MODE_COMPUTE_SIZES_NV ?
+            0 : sizes.accelerationStructureSize;
+    *scratch_size = sizes.buildScratchSize;
+    if (input->opMode == VK_CLUSTER_ACCELERATION_STRUCTURE_OP_MODE_EXPLICIT_DESTINATIONS_NV)
+    {
+        /* Applications can request output sizes at recording time. Reserve
+         * enough scratch for the size query as well as the subsequent build. */
+        size_query = *input;
+        size_query.opMode = VK_CLUSTER_ACCELERATION_STRUCTURE_OP_MODE_COMPUTE_SIZES_NV;
+        VK_CALL(vkGetClusterAccelerationStructureBuildSizesNV(device->vk_device, &size_query, &sizes));
+        *scratch_size = max(*scratch_size, sizes.buildScratchSize);
+    }
+    /* Vulkan requires a valid scratch address even for a zero-byte estimate. */
+    *scratch_size = max(*scratch_size, D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BYTE_ALIGNMENT);
+    return S_OK;
+}
+
+CONST_VTBL struct ID3D12ClusterDeviceVtbl d3d12_device_vkd3d_ext_vtbl =
 {
     /* IUnknown methods */
     d3d12_device_vkd3d_ext_QueryInterface,
@@ -906,6 +931,7 @@ CONST_VTBL struct ID3D12DeviceExt5Vtbl d3d12_device_vkd3d_ext_vtbl =
 
     /* ID3D12DeviceExt5 methods */
     d3d12_device_vkd3d_ext_SetCreatePipelineStateFlagsNVAPI,
+    d3d12_device_GetNvapiClusterRequirements,
 };
 
 static inline struct d3d12_device *d3d12_device_from_ID3D12DXVKInteropDevice(d3d12_dxvk_interop_device_iface *iface)

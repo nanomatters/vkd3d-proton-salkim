@@ -1,7 +1,7 @@
 /*
  * Salkim modifications by Erhan Bilgili on:
  * 2026-09-11, 2026-09-12, 2026-09-18, 2026-09-26, 2026-09-29,
- * 2026-10-10, 2026-11-27, 2026-11-28.
+ * 2026-10-10, 2026-11-27, 2026-11-28, 2026-11-29, 2026-12-01.
  * Modification notice added on 2026-09-28.
  *
  * Copyright 2016 Józef Kucia for CodeWeavers
@@ -91,7 +91,7 @@ static void d3d12_command_list_end_wbi_batch(struct d3d12_command_list *list);
 static inline void d3d12_command_list_ensure_transfer_batch(struct d3d12_command_list *list, enum vkd3d_batch_type type);
 static void d3d12_command_list_free_rtas_batch(struct d3d12_command_list *list);
 static void d3d12_command_list_flush_rtas_batch(struct d3d12_command_list *list);
-static void d3d12_command_list_flush_rtas_barrier(struct d3d12_command_list *list);
+static void d3d12_command_list_flush_rtas_barrier(struct d3d12_command_list *list, VkAccessFlags2 extra_dst_access);
 static void d3d12_command_list_clear_rtas_batch(struct d3d12_command_list *list);
 
 static void d3d12_command_list_flush_query_resolves(struct d3d12_command_list *list);
@@ -6406,13 +6406,10 @@ static void vk_access_and_stage_flags_from_d3d12_resource_state(const struct d3d
             case D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE:
                 *stages |= queue_shader_stages & ~VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
                 *access |= VK_ACCESS_2_SHADER_READ_BIT;
+                /* DXR vertex, index and transform buffers are shader reads at the AS build stage. */
                 if ((vk_queue_flags & VK_QUEUE_COMPUTE_BIT) &&
                         d3d12_device_supports_ray_tracing_tier_1_0(device))
-                {
-                    /* Vertex / index / transform buffer inputs are NON_PIXEL_SHADER_RESOURCES in DXR.
-                     * They access SHADER_READ_BIT in Vulkan, so just need to add the stage. */
                     *stages |= VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR;
-                }
                 break;
 
             case D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE:
@@ -6619,7 +6616,8 @@ HRESULT STDMETHODCALLTYPE d3d12_command_list_QueryInterface(d3d12_command_list_i
 
     if (IsEqualGUID(iid, &IID_ID3D12GraphicsCommandListExt)
             || IsEqualGUID(iid, &IID_ID3D12GraphicsCommandListExt1)
-            || IsEqualGUID(iid, &IID_ID3D12GraphicsCommandListExt2))
+            || IsEqualGUID(iid, &IID_ID3D12GraphicsCommandListExt2)
+            || (IsEqualGUID(iid, &IID_ID3D12ClusterCommandList) && d3d12_device_supports_clusters(command_list->device)))
     {
         d3d12_command_list_vkd3d_ext_AddRef(&command_list->ID3D12GraphicsCommandListExt_iface);
         *object = &command_list->ID3D12GraphicsCommandListExt_iface;
@@ -7286,6 +7284,7 @@ static void d3d12_command_list_reset_internal_state(struct d3d12_command_list *l
 
     d3d12_command_list_clear_rtas_batch(list);
     list->rtas_batch.pending_rtas_work = false;
+    list->rtas_batch.indirect_build_inputs_visible = false;
 }
 
 static void d3d12_command_list_reset_state(struct d3d12_command_list *list,
@@ -8432,7 +8431,7 @@ static bool d3d12_command_list_update_raygen_state(struct d3d12_command_list *li
          * Fixes FH6 sync bugs in the wild and it's plausible that applications rely on some kind of implicit
          * sync between BuildRTAS and TraceRays. */
         d3d12_command_list_flush_rtas_batch(list);
-        d3d12_command_list_flush_rtas_barrier(list);
+        d3d12_command_list_flush_rtas_barrier(list, 0);
     }
 
     /* DXR uses compute bind point for descriptors, we will redirect internally to
@@ -14181,6 +14180,9 @@ static bool d3d12_command_list_check_resource_barrier_trivial_copy_resource(
                 barrier->Transition.StateAfter != D3D12_RESOURCE_STATE_COMMON &&
                 (barrier->Transition.StateAfter & states) == barrier->Transition.StateAfter)
         {
+            if (list->rtas_batch.indirect_build_inputs_visible && d3d12_resource_is_buffer(preserve_resource) &&
+                    (barrier->Transition.StateAfter & D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE))
+                list->rtas_batch.indirect_build_inputs_visible = false;
             vk_access_and_stage_flags_from_d3d12_resource_state(
                     list, preserve_resource, barrier->Transition.StateAfter,
                     list->vk_queue_flags, &read_after_write_stages, &dummy);
@@ -14408,6 +14410,9 @@ static void STDMETHODCALLTYPE d3d12_command_list_ResourceBarrier(d3d12_command_l
                 }
                 else
                 {
+                    if (list->rtas_batch.indirect_build_inputs_visible &&
+                            (transition->StateAfter & D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE))
+                        list->rtas_batch.indirect_build_inputs_visible = false;
                     if (transition->StateBefore == D3D12_RESOURCE_STATE_UNORDERED_ACCESS)
                         d3d12_command_list_consume_clear_uav_barrier_batch(list, &batch, preserve_resource, NULL);
 
@@ -21858,7 +21863,7 @@ static void d3d12_command_list_flush_rtas_batch(struct d3d12_command_list *list)
     d3d12_command_list_clear_rtas_batch(list);
 }
 
-static void d3d12_command_list_flush_rtas_barrier(struct d3d12_command_list *list)
+static void d3d12_command_list_flush_rtas_barrier(struct d3d12_command_list *list, VkAccessFlags2 extra_dst_access)
 {
     const struct vkd3d_vk_device_procs *vk_procs = &list->device->vk_procs;
     VkMemoryBarrier2 vk_barrier;
@@ -21869,7 +21874,8 @@ static void d3d12_command_list_flush_rtas_barrier(struct d3d12_command_list *lis
     vk_barrier.srcStageMask = VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR;
     vk_barrier.srcAccessMask = VK_ACCESS_2_ACCELERATION_STRUCTURE_WRITE_BIT_KHR;
     vk_barrier.dstStageMask = VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR | VK_PIPELINE_STAGE_2_RAY_TRACING_SHADER_BIT_KHR;
-    vk_barrier.dstAccessMask = VK_ACCESS_2_ACCELERATION_STRUCTURE_READ_BIT_KHR | VK_ACCESS_2_ACCELERATION_STRUCTURE_WRITE_BIT_KHR;
+    vk_barrier.dstAccessMask = VK_ACCESS_2_ACCELERATION_STRUCTURE_READ_BIT_KHR |
+            VK_ACCESS_2_ACCELERATION_STRUCTURE_WRITE_BIT_KHR | extra_dst_access;
 
     memset(&dep_info, 0, sizeof(dep_info));
     dep_info.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
@@ -21878,6 +21884,131 @@ static void d3d12_command_list_flush_rtas_barrier(struct d3d12_command_list *lis
 
     VK_CALL(vkCmdPipelineBarrier2(list->cmd.vk_command_buffer, &dep_info));
     list->rtas_batch.pending_rtas_work = false;
+}
+
+static void d3d12_cluster_build_barrier(struct d3d12_command_list *list,
+        VkPipelineStageFlags2 source, VkAccessFlags2 source_access, VkAccessFlags2 build_access)
+{
+    const struct vkd3d_vk_device_procs *vk_procs = &list->device->vk_procs;
+    VkMemoryBarrier2 memory = {VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
+    VkDependencyInfo barrier = {VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+    memory.srcStageMask = source;
+    memory.srcAccessMask = source_access;
+    memory.dstStageMask = VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR;
+    memory.dstAccessMask = build_access;
+    barrier.memoryBarrierCount = 1;
+    barrier.pMemoryBarriers = &memory;
+    VK_CALL(vkCmdPipelineBarrier2(list->cmd.vk_command_buffer, &barrier));
+}
+
+static HRESULT d3d12_prepare_cluster_references(struct d3d12_command_list *list,
+        VkClusterAccelerationStructureCommandsInfoNV *cmd)
+{
+    VkDeviceSize bytes = (VkDeviceSize)cmd->input.maxAccelerationStructureCount * sizeof(VkClusterAccelerationStructureBuildClustersBottomLevelInfoNV);
+    const struct vkd3d_vk_device_procs *vk_procs = &list->device->vk_procs;
+    struct vkd3d_scratch_allocation allocation;
+    struct vkd3d_cluster_references_args args;
+    VkPipelineLayout layout;
+    VkPipeline pipeline;
+    uint32_t groups;
+    HRESULT hr;
+
+    if (FAILED(hr = vkd3d_get_cluster_references_pipeline(list->device, &pipeline, &layout)))
+        return hr;
+    if (!d3d12_command_allocator_allocate_scratch_memory(list->allocator,
+            VKD3D_SCRATCH_POOL_KIND_DEVICE_STORAGE, bytes, 16, ~0u, &allocation))
+        return E_OUTOFMEMORY;
+
+    args.source = cmd->srcInfosArray.deviceAddress;
+    args.count = cmd->srcInfosCount;
+    args.destination = allocation.va;
+    args.stride = cmd->srcInfosArray.stride;
+    args.limit = cmd->input.maxAccelerationStructureCount;
+    args.resolution = cmd->addressResolutionFlags;
+    groups = min(1u + (args.limit - 1u) / 64u, 65535u);
+    d3d12_command_list_invalidate_current_pipeline(list, true);
+    VK_CALL(vkCmdBindPipeline(list->cmd.vk_command_buffer, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline));
+    d3d12_command_list_meta_push_data(list, list->cmd.vk_command_buffer, layout, VK_SHADER_STAGE_COMPUTE_BIT,
+            sizeof(args), &args);
+    VK_CALL(vkCmdDispatch(list->cmd.vk_command_buffer, groups, 1, 1));
+    d3d12_cluster_build_barrier(list, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+            VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT);
+
+    cmd->srcInfosArray.deviceAddress = allocation.va;
+    cmd->srcInfosArray.stride = sizeof(VkClusterAccelerationStructureBuildClustersBottomLevelInfoNV);
+    cmd->srcInfosArray.size = bytes;
+    cmd->addressResolutionFlags &= ~VK_CLUSTER_ACCELERATION_STRUCTURE_ADDRESS_RESOLUTION_INDIRECTED_SRC_INFOS_ARRAY_BIT_NV;
+    return S_OK;
+}
+
+static void d3d12_command_list_begin_indirect_as_build(struct d3d12_command_list *list)
+{
+    VkAccessFlags2 indirect_access;
+
+    d3d12_command_list_check_render_pass_validation(list, "Indirect acceleration structure build inside a render pass.\n", true);
+    d3d12_command_list_flush_dgc_batch(list);
+    d3d12_command_list_end_current_render_pass(list, false);
+    d3d12_command_list_end_transfer_batch(list, true);
+    d3d12_command_list_flush_rtas_batch(list);
+
+    /* NVAPI puts indirect arguments in shader-resource buffers. The first build
+     * can consume writes made available by an earlier command list. Later builds
+     * only need new visibility after another buffer or global SRV barrier. */
+    indirect_access = list->rtas_batch.indirect_build_inputs_visible ? 0 : VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT;
+    if (list->rtas_batch.pending_rtas_work)
+        d3d12_command_list_flush_rtas_barrier(list, indirect_access);
+    else if (indirect_access)
+        d3d12_cluster_build_barrier(list, VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR,
+                VK_ACCESS_2_NONE, indirect_access);
+    list->rtas_batch.indirect_build_inputs_visible = true;
+}
+
+HRESULT d3d12_command_list_build_clusters(struct d3d12_command_list *list,
+        const VkClusterAccelerationStructureCommandsInfoNV *commands)
+{
+    const struct vkd3d_vk_device_procs *vk_procs = &list->device->vk_procs;
+    VkClusterAccelerationStructureCommandsInfoNV build, sizes;
+    HRESULT hr;
+
+    if (!commands || !list->is_recording ||
+            (list->type != D3D12_COMMAND_LIST_TYPE_DIRECT && list->type != D3D12_COMMAND_LIST_TYPE_COMPUTE))
+        return E_INVALIDARG;
+    if (FAILED(hr = d3d12_validate_cluster_inputs(list->device, &commands->input)))
+        return hr;
+    if (!commands->input.maxAccelerationStructureCount)
+        return S_OK;
+
+    d3d12_command_list_begin_indirect_as_build(list);
+
+    build = *commands;
+    if (build.input.opType == VK_CLUSTER_ACCELERATION_STRUCTURE_OP_TYPE_BUILD_CLUSTERS_BOTTOM_LEVEL_NV &&
+            FAILED(hr = d3d12_prepare_cluster_references(list, &build)))
+        return hr;
+
+    if (build.input.opMode == VK_CLUSTER_ACCELERATION_STRUCTURE_OP_MODE_EXPLICIT_DESTINATIONS_NV &&
+            build.dstSizesArray.deviceAddress)
+    {
+        /* NVAPI promises to write these sizes. In Vulkan explicit mode they
+         * are inputs. Query them first and use the same scratch sequentially. */
+        sizes = build;
+        sizes.input.opMode = VK_CLUSTER_ACCELERATION_STRUCTURE_OP_MODE_COMPUTE_SIZES_NV;
+        sizes.dstAddressesArray.deviceAddress = 0;
+        sizes.dstAddressesArray.size = 0;
+        sizes.addressResolutionFlags &= ~VK_CLUSTER_ACCELERATION_STRUCTURE_ADDRESS_RESOLUTION_INDIRECTED_DST_ADDRESS_ARRAY_BIT_NV;
+        VK_CALL(vkCmdBuildClusterAccelerationStructureIndirectNV(list->cmd.vk_command_buffer, &sizes));
+        d3d12_cluster_build_barrier(list, VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR,
+                VK_ACCESS_2_ACCELERATION_STRUCTURE_WRITE_BIT_KHR,
+                VK_ACCESS_2_ACCELERATION_STRUCTURE_READ_BIT_KHR | VK_ACCESS_2_ACCELERATION_STRUCTURE_WRITE_BIT_KHR);
+        build.dstSizesArray.deviceAddress = 0;
+        build.dstSizesArray.size = 0;
+        build.addressResolutionFlags &= ~VK_CLUSTER_ACCELERATION_STRUCTURE_ADDRESS_RESOLUTION_INDIRECTED_DST_SIZES_ARRAY_BIT_NV;
+    }
+
+    VK_CALL(vkCmdBuildClusterAccelerationStructureIndirectNV(list->cmd.vk_command_buffer, &build));
+    list->rtas_batch.pending_rtas_work = true;
+    list->cmd.estimated_cost += VKD3D_COMMAND_COST_HIGH;
+    VKD3D_BREADCRUMB_COMMAND(BUILD_RTAS);
+    return S_OK;
 }
 
 static void d3d12_command_list_build_raytracing_opacity_micromap_array(struct d3d12_command_list *list,
@@ -22097,7 +22228,7 @@ static void d3d12_command_list_build_raytracing_blas_and_tlas(struct d3d12_comma
                 ? size_info.updateScratchSize : size_info.buildScratchSize))
     {
         /* The batch is restarted, need to rebuild. */
-        d3d12_command_list_flush_rtas_barrier(list);
+        d3d12_command_list_flush_rtas_barrier(list, 0);
         d3d12_command_list_build_raytracing_blas_and_tlas(list, desc, num_postbuild_info_descs, postbuild_info_descs);
         discard = false;
         goto end;
@@ -22244,7 +22375,7 @@ static void STDMETHODCALLTYPE d3d12_command_list_BuildRaytracingAccelerationStru
     if (assume_hazard)
     {
         d3d12_command_list_flush_rtas_batch(list);
-        d3d12_command_list_flush_rtas_barrier(list);
+        d3d12_command_list_flush_rtas_barrier(list, 0);
     }
 
     rtas_batch->build_type = desc->Inputs.Type;
@@ -22331,7 +22462,7 @@ static void STDMETHODCALLTYPE d3d12_command_list_CopyRaytracingAccelerationStruc
     {
         /* Speculate that application forgot a barrier before compaction. */
         d3d12_command_list_flush_rtas_batch(list);
-        d3d12_command_list_flush_rtas_barrier(list);
+        d3d12_command_list_flush_rtas_barrier(list, 0);
     }
 
     /* We have not observed broken copy -> trace sync in the wild so far.
@@ -22777,7 +22908,11 @@ static VkPipelineStageFlags2 vk_stage_flags_from_d3d12_barrier(struct d3d12_comm
     if (sync & D3D12_BARRIER_SYNC_COPY_RAYTRACING_ACCELERATION_STRUCTURE)
         stages |= VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_COPY_BIT_KHR;
     if (sync & D3D12_BARRIER_SYNC_BUILD_RAYTRACING_ACCELERATION_STRUCTURE)
+    {
         stages |= VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR;
+        if (list->device->device_info.cluster_features.clusterAccelerationStructure)
+            stages |= VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+    }
     if (sync & D3D12_BARRIER_SYNC_EMIT_RAYTRACING_ACCELERATION_STRUCTURE_POSTBUILD_INFO)
     {
         /* Somewhat awkward, but in legacy barriers we have to consider that UNORDERED_ACCESS is used to handle
@@ -22816,7 +22951,12 @@ static VkAccessFlags2 vk_access_flags_from_d3d12_barrier(struct d3d12_command_li
     if (access & D3D12_BARRIER_ACCESS_RENDER_TARGET)
         vk_access |= VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT;
     if (access & D3D12_BARRIER_ACCESS_UNORDERED_ACCESS)
+    {
         vk_access |= VK_ACCESS_2_SHADER_READ_BIT | VK_ACCESS_2_SHADER_WRITE_BIT;
+        if ((list->vk_queue_flags & VK_QUEUE_COMPUTE_BIT) && list->device->device_info.cluster_features.clusterAccelerationStructure &&
+                (stages & (VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR | VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT)))
+            vk_access |= VK_ACCESS_2_ACCELERATION_STRUCTURE_READ_BIT_KHR | VK_ACCESS_2_ACCELERATION_STRUCTURE_WRITE_BIT_KHR;
+    }
     if (access & D3D12_BARRIER_ACCESS_DEPTH_STENCIL_READ)
         vk_access |= VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT;
     if (access & D3D12_BARRIER_ACCESS_DEPTH_STENCIL_WRITE)
@@ -22928,7 +23068,8 @@ static VkPipelineStageFlags2 vk_sanitize_stage_flags_for_access(struct d3d12_com
     HANDLE_ACCESS(all_shader_access, queue_shader_stages);
 
     HANDLE_ACCESS(VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT,
-            VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT);
+            VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT |
+            (stages & VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR));
 
     HANDLE_ACCESS(VK_ACCESS_2_INDEX_READ_BIT,
             VK_PIPELINE_STAGE_2_INDEX_INPUT_BIT);
@@ -23015,6 +23156,10 @@ static void d3d12_command_list_process_enhanced_barrier_global(struct d3d12_comm
     dst_stages = vk_stage_flags_from_d3d12_barrier(list, barrier->SyncAfter, barrier->AccessAfter);
     src_access = vk_access_flags_from_d3d12_barrier(list, barrier->SyncBefore, barrier->AccessBefore, src_stages);
     dst_access = vk_access_flags_from_d3d12_barrier(list, barrier->SyncAfter, barrier->AccessAfter, dst_stages);
+
+    if (list->rtas_batch.indirect_build_inputs_visible && (barrier->AccessAfter & D3D12_BARRIER_ACCESS_SHADER_RESOURCE) &&
+            (dst_stages & (VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR | VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT)))
+        list->rtas_batch.indirect_build_inputs_visible = false;
 
     /* Global and buffer copy barriers also cover WriteBufferImmediate, which
      * uses Vulkan's CLEAR stage. Texture copies do not need that stage. */
@@ -23588,7 +23733,7 @@ static struct d3d12_command_list *unsafe_impl_from_ID3D12CommandList(ID3D12Comma
     return CONTAINING_RECORD(iface, struct d3d12_command_list, ID3D12GraphicsCommandList_iface);
 }
 
-extern CONST_VTBL struct ID3D12GraphicsCommandListExt2Vtbl d3d12_command_list_vkd3d_ext_vtbl;
+extern CONST_VTBL struct ID3D12ClusterCommandListVtbl d3d12_command_list_vkd3d_ext_vtbl;
 
 static void d3d12_command_list_init_attachment_info(VkRenderingAttachmentInfo *attachment_info)
 {
