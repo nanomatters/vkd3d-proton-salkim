@@ -1,6 +1,6 @@
 /*
  * Salkim modifications by Erhan Bilgili on:
- * 2026-09-26, 2026-10-03, 2026-11-27, 2026-11-28, 2026-11-29.
+ * 2026-09-26, 2026-10-03, 2026-11-27, 2026-11-28, 2026-11-29, 2026-11-30.
  * Modification notice added on 2026-09-28.
  *
  * Copyright 2017-2019 Józef Kucia for CodeWeavers
@@ -96,6 +96,7 @@ typedef uint64_t vkd3d_shader_hash_t;
 #define VKD3D_SHADER_META_FLAG_USES_CLUSTER_AS (1ull << 34)
 #define VKD3D_SHADER_META_FLAG_USES_RAY_TRACING_POSITION_FETCH (1ull << 33)
 #define VKD3D_SHADER_META_FLAG_USES_LONG_VECTOR (1ull << 35)
+#define VKD3D_SHADER_META_FLAG_USES_EXT_INVOCATION_REORDER (1ull << 36)
 
 typedef uint64_t vkd3d_shader_meta_flags_t;
 
