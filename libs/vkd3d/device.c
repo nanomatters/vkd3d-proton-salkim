@@ -3891,6 +3891,13 @@ HRESULT STDMETHODCALLTYPE d3d12_device_QueryInterface(d3d12_device_iface *iface,
         return S_OK;
     }
 
+    if (IsEqualGUID(riid, &IID_ID3D12NvShaderPipelineDevice))
+    {
+        ID3D12Device15_AddRef(iface);
+        *object = &device->ID3D12NvShaderPipelineDevice_iface;
+        return S_OK;
+    }
+
     if (IsEqualGUID(riid, &IID_ID3D12PartitionedTlasDevice) && d3d12_device_supports_partitioned_tlas(device))
     {
         ID3D12Device15_AddRef(iface);
@@ -4249,19 +4256,18 @@ static HRESULT STDMETHODCALLTYPE d3d12_device_CreateGraphicsPipelineState(d3d12_
             &IID_ID3D12PipelineState, riid, pipeline_state);
 }
 
-static HRESULT STDMETHODCALLTYPE d3d12_device_CreateComputePipelineState(d3d12_device_iface *iface,
-        const D3D12_COMPUTE_PIPELINE_STATE_DESC *desc, REFIID riid, void **pipeline_state)
+HRESULT d3d12_device_create_compute_pipeline_state(struct d3d12_device *device,
+        const D3D12_COMPUTE_PIPELINE_STATE_DESC *desc, const struct vkd3d_nv_shader_extn *nv_shader_extn,
+        REFIID riid, void **pipeline_state)
 {
-    struct d3d12_device *device = impl_from_ID3D12Device(iface);
     struct d3d12_pipeline_state_desc pipeline_desc;
     struct d3d12_pipeline_state *object;
     HRESULT hr;
 
-    TRACE("iface %p, desc %p, riid %s, pipeline_state %p.\n",
-            iface, desc, debugstr_guid(riid), pipeline_state);
-
     if (FAILED(hr = vkd3d_pipeline_state_desc_from_d3d12_compute_desc(&pipeline_desc, desc)))
         return hr;
+
+    pipeline_desc.nv_shader_extn = nv_shader_extn;
 
     if (FAILED(hr = d3d12_pipeline_state_create(device,
             VK_PIPELINE_BIND_POINT_COMPUTE, &pipeline_desc, &object)))
@@ -4269,6 +4275,15 @@ static HRESULT STDMETHODCALLTYPE d3d12_device_CreateComputePipelineState(d3d12_d
 
     return return_interface(&object->ID3D12PipelineState_iface,
             &IID_ID3D12PipelineState, riid, pipeline_state);
+}
+
+static HRESULT STDMETHODCALLTYPE d3d12_device_CreateComputePipelineState(d3d12_device_iface *iface,
+        const D3D12_COMPUTE_PIPELINE_STATE_DESC *desc, REFIID riid, void **pipeline_state)
+{
+    TRACE("iface %p, desc %p, riid %s, pipeline_state %p.\n",
+            iface, desc, debugstr_guid(riid), pipeline_state);
+
+    return d3d12_device_create_compute_pipeline_state(impl_from_ID3D12Device(iface), desc, NULL, riid, pipeline_state);
 }
 
 static HRESULT STDMETHODCALLTYPE d3d12_device_CreateCommandList1(d3d12_device_iface *iface,
@@ -10731,6 +10746,7 @@ static void d3d12_device_replace_vtable(struct d3d12_device *device)
     }
 }
 
+extern CONST_VTBL struct ID3D12NvShaderPipelineDeviceVtbl d3d12_nv_shader_pipeline_device_vtbl;
 extern CONST_VTBL struct ID3D12PartitionedTlasDeviceVtbl d3d12_ptlas_device_vtbl;
 extern CONST_VTBL struct ID3D12ClusterDeviceVtbl d3d12_device_vkd3d_ext_vtbl;
 extern CONST_VTBL struct ID3D12DXVKInteropDevice3Vtbl d3d12_dxvk_interop_device_vtbl;
@@ -10832,6 +10848,7 @@ static HRESULT d3d12_device_init(struct d3d12_device *device,
     spinlock_init(&device->low_latency_swapchain_spinlock);
 
     device->ID3D12DeviceExt_iface.lpVtbl = &d3d12_device_vkd3d_ext_vtbl;
+    device->ID3D12NvShaderPipelineDevice_iface.lpVtbl = &d3d12_nv_shader_pipeline_device_vtbl;
     device->ID3D12PartitionedTlasDevice_iface.lpVtbl = &d3d12_ptlas_device_vtbl;
     device->ID3D12DXVKInteropDevice_iface.lpVtbl = &d3d12_dxvk_interop_device_vtbl;
     device->ID3DLowLatencyDevice_iface.lpVtbl = &d3d_low_latency_device_vtbl;

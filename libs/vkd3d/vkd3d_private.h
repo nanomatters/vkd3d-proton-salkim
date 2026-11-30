@@ -1,7 +1,7 @@
 /*
  * Salkim modifications by Erhan Bilgili on:
  * 2026-09-01, 2026-09-12, 2026-09-18, 2026-09-19, 2026-09-26,
- * 2026-10-03, 2026-10-10, 2026-11-27, 2026-11-28, 2026-11-29,
+ * 2026-10-03, 2026-10-10, 2026-11-27, 2026-11-28, 2026-11-29, 2026-11-30,
  * 2026-12-01.
  * Modification notice added on 2026-09-28.
  *
@@ -2420,6 +2420,12 @@ struct vkd3d_pipeline_cache_compatibility
     uint64_t dxbc_blob_hashes[VKD3D_MAX_SHADER_STAGES];
 };
 
+struct vkd3d_nv_shader_extn
+{
+    uint32_t uav_slot;
+    uint32_t uav_space;
+};
+
 /* ID3D12PipelineState */
 struct d3d12_pipeline_state
 {
@@ -2437,6 +2443,7 @@ struct d3d12_pipeline_state
     VkPipelineCache vk_pso_cache;
     rwlock_t lock;
 
+    struct vkd3d_nv_shader_extn nv_shader_extn;
     struct vkd3d_pipeline_cache_compatibility pipeline_cache_compat;
     struct d3d12_root_signature *root_signature;
     struct d3d12_device *device;
@@ -2491,6 +2498,7 @@ struct d3d12_cached_pipeline_state
 
 struct d3d12_pipeline_state_desc
 {
+    const struct vkd3d_nv_shader_extn *nv_shader_extn;
     ID3D12RootSignature *root_signature;
     D3D12_SHADER_BYTECODE vs;
     D3D12_SHADER_BYTECODE ps;
@@ -2549,6 +2557,9 @@ struct vkd3d_pipeline_key
     bool dynamic_topology;
 };
 
+HRESULT d3d12_device_create_compute_pipeline_state(struct d3d12_device *device,
+        const D3D12_COMPUTE_PIPELINE_STATE_DESC *desc, const struct vkd3d_nv_shader_extn *nv_shader_extn,
+        REFIID riid, void **pipeline_state);
 bool d3d12_pipeline_state_has_replaced_shaders(struct d3d12_pipeline_state *state);
 HRESULT d3d12_pipeline_state_create(struct d3d12_device *device, VkPipelineBindPoint bind_point,
         const struct d3d12_pipeline_state_desc *desc, struct d3d12_pipeline_state **state);
@@ -2672,7 +2683,7 @@ HRESULT d3d12_cached_pipeline_state_validate(struct d3d12_device *device,
         const struct vkd3d_pipeline_cache_compatibility *compat);
 bool d3d12_cached_pipeline_state_is_dummy(const struct d3d12_cached_pipeline_state *state);
 void vkd3d_pipeline_cache_compat_from_state_desc(struct vkd3d_pipeline_cache_compatibility *compat,
-        const struct d3d12_pipeline_state_desc *desc);
+        const struct d3d12_pipeline_state_desc *desc, struct vkd3d_nv_shader_extn nv_shader_extn);
 uint64_t vkd3d_pipeline_cache_compatibility_condense(const struct vkd3d_pipeline_cache_compatibility *compat);
 
 ULONG d3d12_pipeline_library_inc_public_ref(struct d3d12_pipeline_library *state);
@@ -5938,12 +5949,6 @@ struct vkd3d_null_rtas_allocation
     spinlock_t lock;
 };
 
-struct vkd3d_nv_shader_extn
-{
-    uint32_t uav_slot;
-    uint32_t uav_space;
-};
-
 struct vkd3d_nv_shader_extn_entry
 {
     struct hash_map_entry entry;
@@ -5970,6 +5975,7 @@ struct d3d12_device
     d3d12_device_iface ID3D12Device_iface;
     d3d12_device_vkd3d_ext_iface ID3D12DeviceExt_iface;
     ID3D12PartitionedTlasDevice ID3D12PartitionedTlasDevice_iface;
+    ID3D12NvShaderPipelineDevice ID3D12NvShaderPipelineDevice_iface;
     d3d12_dxvk_interop_device_iface ID3D12DXVKInteropDevice_iface;
     d3d_low_latency_device_iface ID3DLowLatencyDevice_iface;
     IAmdExtAntiLagApi IAmdExtAntiLagApi_iface;

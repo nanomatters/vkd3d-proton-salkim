@@ -1,5 +1,5 @@
 /*
- * Salkim modifications by Erhan Bilgili on 2026-11-29.
+ * Salkim modifications by Erhan Bilgili on 2026-11-29 and 2026-11-30.
  *
  * * Copyright 2021 NVIDIA Corporation
  *
@@ -260,4 +260,16 @@ interface ID3D12ClusterDevice : ID3D12DeviceExt5
 interface ID3D12PartitionedTlasDevice : IUnknown
 {
     HRESULT GetPartitionedTlasSizes(const VkPartitionedAccelerationStructureInstancesInputNV *input, UINT64 *resultSize, UINT64 *scratchSize);
+}
+
+[
+    uuid(4eb14a2b-be9c-4516-8573-b6e8456e2b69),
+    object,
+    local,
+    pointer_default(unique)
+]
+interface ID3D12NvShaderPipelineDevice : IUnknown
+{
+    HRESULT CreateComputePipelineStateWithSlot(const D3D12_COMPUTE_PIPELINE_STATE_DESC *desc,
+            UINT slot, UINT space, ID3D12PipelineState **pipeline_state);
 }

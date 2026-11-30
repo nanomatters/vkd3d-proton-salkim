@@ -1,6 +1,6 @@
 /*
  * Salkim modifications by Erhan Bilgili on:
- * 2026-09-08, 2026-09-22, 2026-11-27.
+ * 2026-09-08, 2026-09-22, 2026-11-27, 2026-11-30.
  * Modification notice added on 2026-09-28.
  *
  * Copyright 2016 Józef Kucia for CodeWeavers
@@ -3133,8 +3133,6 @@ static void d3d12_pipeline_state_init_compile_arguments(struct d3d12_pipeline_st
         struct d3d12_device *device, VkShaderStageFlagBits stage,
         struct vkd3d_shader_compile_arguments *compile_arguments)
 {
-    struct vkd3d_nv_shader_extn nv_shader_extn = d3d12_device_get_nv_shader_extn(device);
-
     memset(compile_arguments, 0, sizeof(*compile_arguments));
     compile_arguments->target = VKD3D_SHADER_TARGET_SPIRV_VULKAN_1_0;
     compile_arguments->target_extension_count = device->vk_info.shader_extension_count;
@@ -3154,8 +3152,8 @@ static void d3d12_pipeline_state_init_compile_arguments(struct d3d12_pipeline_st
     compile_arguments->parameter_count = state->graphics.cached_desc.shader_parameters_count;
     compile_arguments->parameters = state->graphics.cached_desc.shader_parameters;
 
-    compile_arguments->nv_shader_extn_uav_slot = nv_shader_extn.uav_slot;
-    compile_arguments->nv_shader_extn_uav_space = nv_shader_extn.uav_space;
+    compile_arguments->nv_shader_extn_uav_slot = state->nv_shader_extn.uav_slot;
+    compile_arguments->nv_shader_extn_uav_space = state->nv_shader_extn.uav_space;
 
     if (stage == VK_SHADER_STAGE_FRAGMENT_BIT)
     {
@@ -6376,7 +6374,8 @@ HRESULT d3d12_pipeline_state_create(struct d3d12_device *device, VkPipelineBindP
         d3d12_root_signature_inc_ref(object->root_signature);
     }
 
-    vkd3d_pipeline_cache_compat_from_state_desc(&object->pipeline_cache_compat, desc);
+    object->nv_shader_extn = desc->nv_shader_extn ? *desc->nv_shader_extn : d3d12_device_get_nv_shader_extn(device);
+    vkd3d_pipeline_cache_compat_from_state_desc(&object->pipeline_cache_compat, desc, object->nv_shader_extn);
     if (object->root_signature)
     {
         object->pipeline_cache_compat.root_signature_compat_hash = object->root_signature->pso_compatibility_hash;
