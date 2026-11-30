@@ -1,6 +1,6 @@
 /*
  * Salkim modifications by Erhan Bilgili on:
- * 2026-09-01, 2026-09-19, 2026-10-03, 2026-10-04, 2026-11-28, 2026-11-29.
+ * 2026-09-01, 2026-09-19, 2026-10-03, 2026-10-04, 2026-11-28, 2026-11-29, 2026-11-30.
  * Modification notice added on 2026-09-28.
  *
  * * Copyright 2021 NVIDIA Corporation
@@ -738,6 +738,11 @@ static BOOL STDMETHODCALLTYPE d3d12_device_vkd3d_ext_IsNvShaderExtnOpCodeSupport
             return d3d12_device_supports_clusters(device) &&
                     device->device_info.ray_tracing_pipeline_features.rayTracingPipeline &&
                     ser_features->rayTracingInvocationReorder;
+
+        case NV_EXTN_OP_HIT_OBJECT_GET_TRIANGLE_OBJECT_POSITIONS:
+            /* Traced hits can use EXT hit objects. NVIDIA-only queries and
+             * manually constructed hits cannot share that representation. */
+            return FALSE;
 
         case NV_EXTN_OP_RT_TRIANGLE_OBJECT_POSITIONS:
             return device->device_info.ray_tracing_position_fetch_features.rayTracingPositionFetch &&

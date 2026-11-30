@@ -1,7 +1,7 @@
 /*
  * Salkim modifications by Erhan Bilgili on:
  * 2026-09-11, 2026-09-26, 2026-09-30, 2026-10-03, 2026-10-14, 2026-10-30,
- * 2026-11-03, 2026-11-28, 2026-11-29.
+ * 2026-11-03, 2026-11-28, 2026-11-29, 2026-11-30.
  * Modification notice added on 2026-09-28.
  *
  * Copyright 2016 Józef Kucia for CodeWeavers
@@ -11152,6 +11152,13 @@ bool d3d12_device_validate_shader_meta(struct d3d12_device *device, const struct
     if ((meta->flags & VKD3D_SHADER_META_FLAG_USES_CLUSTER_AS) && !d3d12_device_supports_clusters(device))
     {
         WARN("Shader %016"PRIx64" requires unsupported ray tracing clusters.\n", meta->hash);
+        return false;
+    }
+
+    if ((meta->flags & VKD3D_SHADER_META_FLAG_USES_EXT_INVOCATION_REORDER) &&
+            !device->device_info.invocation_reorder_features.rayTracingInvocationReorder)
+    {
+        WARN("Shader %016"PRIx64" requires unsupported EXT ray tracing invocation reorder.\n", meta->hash);
         return false;
     }
 
