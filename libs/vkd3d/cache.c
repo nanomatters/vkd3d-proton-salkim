@@ -1,4 +1,6 @@
 /*
+ * Salkim modifications by Erhan Bilgili on 2026-11-30.
+ *
  * Copyright 2020 Philip Rebohle for Valve Corporation
  * Copyright 2022 Hans-Kristian Arntzen for Valve Corporation
  *
@@ -1732,7 +1734,8 @@ static HRESULT d3d12_pipeline_library_load_pipeline(struct d3d12_pipeline_librar
 
         /* If we have handed out the PSO once, just need to do a quick validation. */
         memset(&pipeline_cache_compat, 0, sizeof(pipeline_cache_compat));
-        vkd3d_pipeline_cache_compat_from_state_desc(&pipeline_cache_compat, desc);
+        vkd3d_pipeline_cache_compat_from_state_desc(&pipeline_cache_compat, desc,
+                d3d12_device_get_nv_shader_extn(pipeline_library->device));
 
         if (desc->root_signature)
         {
@@ -2614,7 +2617,7 @@ HRESULT d3d12_pipeline_library_create(struct d3d12_device *device, const void *b
 }
 
 void vkd3d_pipeline_cache_compat_from_state_desc(struct vkd3d_pipeline_cache_compatibility *compat,
-        const struct d3d12_pipeline_state_desc *desc)
+        const struct d3d12_pipeline_state_desc *desc, struct vkd3d_nv_shader_extn nv_shader_extn)
 {
     const D3D12_SHADER_BYTECODE *code_list[] = {
         &desc->vs,
@@ -2740,6 +2743,11 @@ void vkd3d_pipeline_cache_compat_from_state_desc(struct vkd3d_pipeline_cache_com
     }
     H32(desc->node_mask);
     H32(desc->flags);
+    if (nv_shader_extn.uav_slot != UINT32_MAX)
+    {
+        H32(nv_shader_extn.uav_slot);
+        H32(nv_shader_extn.uav_space);
+    }
 #undef H8
 #undef H32
 #undef HF32

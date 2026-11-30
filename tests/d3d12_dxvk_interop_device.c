@@ -200,7 +200,73 @@ void test_vkd3d_out_of_band_interop(void)
 
     destroy_test_context(&context);
 }
-void test_nvapi_warp_votes(void)
+
+void test_nvapi_compute_pipeline_slot(void)
+{
+#include "shaders/pso/headers/cs_create_pso.h"
+    const D3D12_ROOT_SIGNATURE_DESC root_desc = {0};
+    D3D12_COMPUTE_PIPELINE_STATE_DESC desc = {0};
+    ID3D12NvShaderPipelineDevice *pipeline_device;
+    ID3D12PipelineState *state = NULL;
+    struct test_context context;
+    ID3D12DeviceExt4 *ext;
+    ID3DBlob *blob = NULL;
+    HRESULT hr;
+
+    if (!init_compute_test_context(&context))
+        return;
+    if (FAILED(ID3D12Device_QueryInterface(context.device, &IID_ID3D12NvShaderPipelineDevice, (void **)&pipeline_device)))
+    {
+        skip("Per-pipeline NVAPI shader slots are unavailable.\n");
+        destroy_test_context(&context);
+        return;
+    }
+    hr = ID3D12Device_QueryInterface(context.device, &IID_ID3D12DeviceExt4, (void **)&ext);
+    ok(hr == S_OK, "Failed to get device extension, hr %#x.\n", (int)hr);
+    if (FAILED(hr))
+        goto done;
+
+    create_root_signature(context.device, &root_desc, &context.root_signature);
+    desc.pRootSignature = context.root_signature;
+    desc.CS = cs_create_pso_dxbc;
+    ID3D12DeviceExt4_SetNvShaderExtnSlotSpace(ext, 12, 1, FALSE);
+    ID3D12DeviceExt4_SetNvShaderExtnSlotSpace(ext, 13, 1, TRUE);
+
+    hr = ID3D12NvShaderPipelineDevice_CreateComputePipelineStateWithSlot(pipeline_device, &desc, 12, 1, &state);
+    ok(hr == S_OK, "Failed to create pipeline with explicit slot, hr %#x.\n", (int)hr);
+    if (FAILED(hr))
+        goto release_ext;
+    hr = ID3D12PipelineState_GetCachedBlob(state, &blob);
+    ID3D12PipelineState_Release(state);
+    ok(hr == S_OK, "Failed to get cached pipeline, hr %#x.\n", (int)hr);
+    if (FAILED(hr))
+        goto release_ext;
+
+    desc.CachedPSO.pCachedBlob = ID3D10Blob_GetBufferPointer(blob);
+    desc.CachedPSO.CachedBlobSizeInBytes = ID3D10Blob_GetBufferSize(blob);
+
+    hr = ID3D12NvShaderPipelineDevice_CreateComputePipelineStateWithSlot(pipeline_device, &desc, 12, 2, &state);
+    ok(hr == E_INVALIDARG, "Cache accepted a different register space, hr %#x.\n", (int)hr);
+    if (SUCCEEDED(hr))
+        ID3D12PipelineState_Release(state);
+    hr = ID3D12Device_CreateComputePipelineState(context.device, &desc, &IID_ID3D12PipelineState, (void **)&state);
+    ok(hr == E_INVALIDARG, "Cache accepted the thread's different slot, hr %#x.\n", (int)hr);
+    if (SUCCEEDED(hr))
+        ID3D12PipelineState_Release(state);
+
+    ID3D12DeviceExt4_SetNvShaderExtnSlotSpace(ext, UINT32_MAX, 0, TRUE);
+    hr = ID3D12Device_CreateComputePipelineState(context.device, &desc, &IID_ID3D12PipelineState, (void **)&context.pipeline_state);
+    ok(hr == S_OK, "Global and explicit slots should match, hr %#x.\n", (int)hr);
+    ID3D10Blob_Release(blob);
+
+release_ext:
+    ID3D12DeviceExt4_Release(ext);
+done:
+    ID3D12NvShaderPipelineDevice_Release(pipeline_device);
+    destroy_test_context(&context);
+}
+
+static void run_nvapi_warp_votes(bool pipeline_slot)
 {
 #include "shaders/nvapi/headers/warp_votes.h"
     D3D12_COMPUTE_PIPELINE_STATE_DESC pipeline_desc;
@@ -244,12 +310,31 @@ void test_nvapi_warp_votes(void)
     memset(&pipeline_desc, 0, sizeof(pipeline_desc));
     pipeline_desc.pRootSignature = context.root_signature;
     pipeline_desc.CS = warp_votes_dxil;
-    hr = ID3D12DeviceExt4_SetNvShaderExtnSlotSpace(ext, 127, 0, FALSE);
-    ok(hr == S_OK, "Failed to set the extension slot, hr %#x.\n", (int)hr);
-    hr = ID3D12Device_CreateComputePipelineState(context.device, &pipeline_desc,
-            &IID_ID3D12PipelineState, (void **)&context.pipeline_state);
+    if (pipeline_slot)
+    {
+        ID3D12NvShaderPipelineDevice *pipeline_device;
+
+        hr = ID3D12Device_QueryInterface(context.device, &IID_ID3D12NvShaderPipelineDevice, (void **)&pipeline_device);
+        if (FAILED(hr))
+        {
+            skip("Per-pipeline NVAPI shader slots are unavailable.\n");
+            ID3D12DeviceExt4_Release(ext);
+            destroy_test_context(&context);
+            return;
+        }
+        hr = ID3D12NvShaderPipelineDevice_CreateComputePipelineStateWithSlot(pipeline_device,
+                &pipeline_desc, 127, 0, &context.pipeline_state);
+        ID3D12NvShaderPipelineDevice_Release(pipeline_device);
+    }
+    else
+    {
+        hr = ID3D12DeviceExt4_SetNvShaderExtnSlotSpace(ext, 127, 0, FALSE);
+        ok(hr == S_OK, "Failed to set the extension slot, hr %#x.\n", (int)hr);
+        hr = ID3D12Device_CreateComputePipelineState(context.device, &pipeline_desc,
+                &IID_ID3D12PipelineState, (void **)&context.pipeline_state);
+        ID3D12DeviceExt4_SetNvShaderExtnSlotSpace(ext, UINT32_MAX, 0, FALSE);
+    }
     ok(hr == S_OK, "Failed to create the NVAPI pipeline, hr %#x.\n", (int)hr);
-    ID3D12DeviceExt4_SetNvShaderExtnSlotSpace(ext, UINT32_MAX, 0, FALSE);
     if (FAILED(hr))
     {
         ID3D12DeviceExt4_Release(ext);
@@ -294,6 +379,16 @@ void test_nvapi_warp_votes(void)
     ID3D12Resource_Release(output);
     ID3D12DeviceExt4_Release(ext);
     destroy_test_context(&context);
+}
+
+void test_nvapi_warp_votes(void)
+{
+    run_nvapi_warp_votes(false);
+}
+
+void test_nvapi_compute_pipeline_slot_warp_votes(void)
+{
+    run_nvapi_warp_votes(true);
 }
 
 void test_nvapi_warp_capabilities(void)
