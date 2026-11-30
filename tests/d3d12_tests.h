@@ -1,5 +1,5 @@
 /*
- * Salkim modifications by Erhan Bilgili on 2026-10-03 and 2026-10-10.
+ * Salkim modifications by Erhan Bilgili on 2026-10-03, 2026-10-10 and 2026-11-30.
  *
  * Copyright 2016-2017 Józef Kucia for CodeWeavers
  * Copyright 2020-2021 Hans-Kristian Arntzen for Valve Corporation
@@ -501,6 +501,8 @@ decl_test(test_sm68_wave_size_range);
 decl_test(test_sm68_sample_cmp_bias_grad);
 decl_test(test_planar_video_formats);
 decl_test(test_vkd3d_dxvk_cmdbuf_interop);
+decl_test(test_nvapi_warp_capabilities);
+decl_test(test_nvapi_warp_votes);
 decl_test(test_vkd3d_out_of_band_interop);
 decl_test(test_large_texel_buffer_view);
 decl_test(test_destruction_notifier_callback);

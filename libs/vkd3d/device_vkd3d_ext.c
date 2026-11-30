@@ -24,6 +24,7 @@
 
 #include "vkd3d_private.h"
 #include "nvShaderExtnEnums.h"
+#include "vkd3d_nv_shader.h"
 
 STATIC_ASSERT(sizeof(D3D12_FRAME_REPORT) == 240);
 STATIC_ASSERT(offsetof(D3D12_FRAME_REPORT, cameraConstructedTime) == 120);
@@ -706,6 +707,16 @@ static BOOL STDMETHODCALLTYPE d3d12_device_vkd3d_ext_IsNvShaderExtnOpCodeSupport
 
     switch (op_code)
     {
+        case NV_EXTN_OP_GET_LANE_ID:
+        case NV_EXTN_OP_VOTE_ALL:
+        case NV_EXTN_OP_VOTE_ANY:
+        case NV_EXTN_OP_VOTE_BALLOT:
+            return device->d3d12_caps.options1.WaveOps && vkd3d_nv_shader_supports_warp_op(
+                    &device->device_info.vulkan_1_1_properties, device->d3d12_caps.options1.WaveLaneCountMin,
+                    device->d3d12_caps.options1.WaveLaneCountMax, op_code != NV_EXTN_OP_GET_LANE_ID,
+                    device->d3d12_caps.options5.RaytracingTier != D3D12_RAYTRACING_TIER_NOT_SUPPORTED,
+                    device->d3d12_caps.options7.MeshShaderTier != D3D12_MESH_SHADER_TIER_NOT_SUPPORTED);
+
         case NV_EXTN_OP_HIT_OBJECT_TRACE_RAY:
         case NV_EXTN_OP_HIT_OBJECT_MAKE_HIT:
         case NV_EXTN_OP_HIT_OBJECT_MAKE_HIT_WITH_RECORD_INDEX:
