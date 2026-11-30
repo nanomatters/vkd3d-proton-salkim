@@ -1749,3 +1749,48 @@ CONST_VTBL struct ID3D12PartitionedTlasDeviceVtbl d3d12_ptlas_device_vtbl =
     d3d12_ptlas_device_Release,
     d3d12_ptlas_device_GetSizes,
 };
+
+static inline struct d3d12_device *nv_shader_pipeline_device_from_iface(ID3D12NvShaderPipelineDevice *iface)
+{
+    return CONTAINING_RECORD(iface, struct d3d12_device, ID3D12NvShaderPipelineDevice_iface);
+}
+
+static HRESULT STDMETHODCALLTYPE nv_shader_pipeline_device_QueryInterface(ID3D12NvShaderPipelineDevice *iface,
+        REFIID iid, void **object)
+{
+    return ID3D12Device15_QueryInterface(&nv_shader_pipeline_device_from_iface(iface)->ID3D12Device_iface, iid, object);
+}
+
+static ULONG STDMETHODCALLTYPE nv_shader_pipeline_device_AddRef(ID3D12NvShaderPipelineDevice *iface)
+{
+    return ID3D12Device15_AddRef(&nv_shader_pipeline_device_from_iface(iface)->ID3D12Device_iface);
+}
+
+static ULONG STDMETHODCALLTYPE nv_shader_pipeline_device_Release(ID3D12NvShaderPipelineDevice *iface)
+{
+    return ID3D12Device15_Release(&nv_shader_pipeline_device_from_iface(iface)->ID3D12Device_iface);
+}
+
+static HRESULT STDMETHODCALLTYPE nv_shader_pipeline_device_CreateComputePipelineStateWithSlot(
+        ID3D12NvShaderPipelineDevice *iface, const D3D12_COMPUTE_PIPELINE_STATE_DESC *desc,
+        UINT slot, UINT space, ID3D12PipelineState **pipeline_state)
+{
+    const struct vkd3d_nv_shader_extn extn = {slot, space};
+
+    if (!pipeline_state)
+        return E_POINTER;
+    *pipeline_state = NULL;
+    if (!desc)
+        return E_INVALIDARG;
+
+    return d3d12_device_create_compute_pipeline_state(nv_shader_pipeline_device_from_iface(iface),
+            desc, &extn, &IID_ID3D12PipelineState, (void **)pipeline_state);
+}
+
+CONST_VTBL struct ID3D12NvShaderPipelineDeviceVtbl d3d12_nv_shader_pipeline_device_vtbl =
+{
+    nv_shader_pipeline_device_QueryInterface,
+    nv_shader_pipeline_device_AddRef,
+    nv_shader_pipeline_device_Release,
+    nv_shader_pipeline_device_CreateComputePipelineStateWithSlot,
+};
