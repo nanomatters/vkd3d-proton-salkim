@@ -1,5 +1,7 @@
 
 /*
+ * Salkim modifications by Erhan Bilgili on 2026-11-30.
+ *
  * Copyright 2024 NVIDIA Corporation
  *
  * This library is free software; you can redistribute it and/or
@@ -20,6 +22,8 @@
 #define VKD3D_DBG_CHANNEL VKD3D_DBG_CHANNEL_API
 #include "d3d12_crosstest.h"
 #include "vkd3d_command_queue_vkd3d_ext.h"
+#include "nvShaderExtnEnums.h"
+#include "vkd3d_nv_shader.h"
 
 void test_vkd3d_dxvk_cmdbuf_interop(void)
 {
@@ -195,4 +199,134 @@ void test_vkd3d_out_of_band_interop(void)
         ID3D12CommandQueue_Release(queues[i]);
 
     destroy_test_context(&context);
+}
+void test_nvapi_warp_votes(void)
+{
+#include "shaders/nvapi/headers/warp_votes.h"
+    D3D12_COMPUTE_PIPELINE_STATE_DESC pipeline_desc;
+    D3D12_ROOT_SIGNATURE_DESC root_desc;
+    D3D12_ROOT_PARAMETER root_parameter;
+    struct resource_readback readback;
+    struct test_context context;
+    ID3D12Resource *output;
+    ID3D12DeviceExt4 *ext;
+    unsigned int i, j, max_lane = 0;
+    HRESULT hr;
+
+    if (!init_compute_test_context(&context))
+        return;
+    hr = ID3D12Device_QueryInterface(context.device, &IID_ID3D12DeviceExt4, (void **)&ext);
+    if (FAILED(hr))
+    {
+        skip("NVAPI shader extensions are not supported.\n");
+        destroy_test_context(&context);
+        return;
+    }
+    if (!ID3D12DeviceExt4_IsNvShaderExtnOpCodeSupported(ext, NV_EXTN_OP_GET_LANE_ID) ||
+            !ID3D12DeviceExt4_IsNvShaderExtnOpCodeSupported(ext, NV_EXTN_OP_VOTE_ALL) ||
+            !ID3D12DeviceExt4_IsNvShaderExtnOpCodeSupported(ext, NV_EXTN_OP_VOTE_ANY) ||
+            !ID3D12DeviceExt4_IsNvShaderExtnOpCodeSupported(ext, NV_EXTN_OP_VOTE_BALLOT))
+    {
+        skip("32-lane NVAPI warp operations are not supported.\n");
+        ID3D12DeviceExt4_Release(ext);
+        destroy_test_context(&context);
+        return;
+    }
+
+    memset(&root_parameter, 0, sizeof(root_parameter));
+    root_parameter.ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV;
+    root_parameter.ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+    memset(&root_desc, 0, sizeof(root_desc));
+    root_desc.NumParameters = 1;
+    root_desc.pParameters = &root_parameter;
+    create_root_signature(context.device, &root_desc, &context.root_signature);
+
+    memset(&pipeline_desc, 0, sizeof(pipeline_desc));
+    pipeline_desc.pRootSignature = context.root_signature;
+    pipeline_desc.CS = warp_votes_dxil;
+    hr = ID3D12DeviceExt4_SetNvShaderExtnSlotSpace(ext, 127, 0, FALSE);
+    ok(hr == S_OK, "Failed to set the extension slot, hr %#x.\n", (int)hr);
+    hr = ID3D12Device_CreateComputePipelineState(context.device, &pipeline_desc,
+            &IID_ID3D12PipelineState, (void **)&context.pipeline_state);
+    ok(hr == S_OK, "Failed to create the NVAPI pipeline, hr %#x.\n", (int)hr);
+    ID3D12DeviceExt4_SetNvShaderExtnSlotSpace(ext, UINT32_MAX, 0, FALSE);
+    if (FAILED(hr))
+    {
+        ID3D12DeviceExt4_Release(ext);
+        destroy_test_context(&context);
+        return;
+    }
+
+    output = create_default_buffer(context.device, 128 * 48, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+            D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    ID3D12GraphicsCommandList_SetComputeRootSignature(context.list, context.root_signature);
+    ID3D12GraphicsCommandList_SetPipelineState(context.list, context.pipeline_state);
+    ID3D12GraphicsCommandList_SetComputeRootUnorderedAccessView(context.list, 0,
+            ID3D12Resource_GetGPUVirtualAddress(output));
+    ID3D12GraphicsCommandList_Dispatch(context.list, 1, 1, 1);
+    transition_resource_state(context.list, output, D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+            D3D12_RESOURCE_STATE_COPY_SOURCE);
+    get_buffer_readback_with_command_list(output, DXGI_FORMAT_R32_UINT,
+            &readback, context.queue, context.list);
+
+    for (i = 0; i < 128; i++)
+    {
+        unsigned int wave_lane = get_readback_uint(&readback, i * 12, 0, 0);
+        unsigned int lane = wave_lane & 31, warp = wave_lane / 32;
+        unsigned int mask = (warp & 1) ? 0x80000000u : 1;
+        unsigned int expected[] =
+        {
+            lane, mask, UINT32_MAX, UINT32_MAX, 0, 0, UINT32_MAX,
+            lane & 1 ? 0xaaaaaaaau : 0, lane & 1 ? UINT32_MAX : 0,
+            lane & 1 ? UINT32_MAX : 0, lane & 1 ? 0 : UINT32_MAX,
+        };
+        if (wave_lane > max_lane)
+            max_lane = wave_lane;
+        for (j = 0; j < ARRAY_SIZE(expected); j++)
+        {
+            unsigned int actual = get_readback_uint(&readback, i * 12 + j + 1, 0, 0);
+            ok(actual == expected[j], "Thread %u, native lane %u, operation %u: got %#x, expected %#x.\n",
+                    i, wave_lane, j, actual, expected[j]);
+        }
+    }
+    trace("Highest native wave lane in the dispatch: %u.\n", max_lane);
+    release_resource_readback(&readback);
+    ID3D12Resource_Release(output);
+    ID3D12DeviceExt4_Release(ext);
+    destroy_test_context(&context);
+}
+
+void test_nvapi_warp_capabilities(void)
+{
+    static const struct
+    {
+        unsigned int min_size, max_size;
+        bool supported;
+    } widths[] =
+    {
+        {0, 32, false}, {16, 32, false}, {32, 32, true}, {32, 64, true},
+        {64, 128, true}, {128, 128, true}, {48, 64, false}, {64, 32, false}, {32, 256, false},
+    };
+    VkPhysicalDeviceVulkan11Properties p = {0};
+    unsigned int i;
+
+    p.subgroupSupportedStages = VK_SHADER_STAGE_ALL_GRAPHICS | VK_SHADER_STAGE_COMPUTE_BIT;
+    p.subgroupSupportedOperations = VK_SUBGROUP_FEATURE_BASIC_BIT | VK_SUBGROUP_FEATURE_BALLOT_BIT;
+    for (i = 0; i < ARRAY_SIZE(widths); ++i)
+        ok(vkd3d_nv_shader_supports_warp_op(&p, widths[i].min_size, widths[i].max_size, true, false, false)
+                == widths[i].supported, "Unexpected warp support for %u..%u lanes.\n",
+                widths[i].min_size, widths[i].max_size);
+
+    ok(!vkd3d_nv_shader_supports_warp_op(&p, 32, 32, true, true, false), "Missing ray tracing stages.\n");
+    ok(!vkd3d_nv_shader_supports_warp_op(&p, 32, 32, true, false, true), "Missing mesh stages.\n");
+    p.subgroupSupportedOperations = VK_SUBGROUP_FEATURE_BASIC_BIT;
+    ok(vkd3d_nv_shader_supports_warp_op(&p, 32, 32, false, false, false), "Lane ID only requires basic operations.\n");
+    ok(!vkd3d_nv_shader_supports_warp_op(&p, 32, 32, true, false, false), "Votes require ballot operations.\n");
+    p.subgroupSupportedStages &= ~VK_SHADER_STAGE_VERTEX_BIT;
+    ok(!vkd3d_nv_shader_supports_warp_op(&p, 32, 32, false, false, false), "Missing vertex stage.\n");
+    p.subgroupSupportedStages = VK_SHADER_STAGE_ALL;
+    p.subgroupSupportedOperations = VK_SUBGROUP_FEATURE_BALLOT_BIT;
+    ok(!vkd3d_nv_shader_supports_warp_op(&p, 32, 32, false, false, false), "Missing basic operations.\n");
+    p.subgroupSupportedOperations |= VK_SUBGROUP_FEATURE_BASIC_BIT;
+    ok(vkd3d_nv_shader_supports_warp_op(&p, 32, 32, true, true, true), "All required stages and operations.\n");
 }
