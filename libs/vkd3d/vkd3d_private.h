@@ -95,6 +95,16 @@ struct d3d12_resource;
 struct vkd3d_bindless_set_info;
 struct vkd3d_dynamic_state;
 
+extern CONST_VTBL struct ID3D12CommandSignatureVtbl d3d12_command_signature_vtbl;
+extern CONST_VTBL struct ID3D12DescriptorHeapVtbl d3d12_descriptor_heap_vtbl;
+extern CONST_VTBL struct ID3D12Fence1Vtbl d3d12_fence_vtbl;
+extern CONST_VTBL struct ID3D12Fence1Vtbl d3d12_shared_fence_vtbl;
+extern CONST_VTBL struct ID3D12Heap1Vtbl d3d12_heap_vtbl;
+extern CONST_VTBL struct ID3D12PipelineStateVtbl d3d12_pipeline_state_vtbl;
+extern CONST_VTBL struct ID3D12QueryHeapVtbl d3d12_query_heap_vtbl;
+extern CONST_VTBL struct ID3D12Resource2Vtbl d3d12_resource_vtbl;
+extern CONST_VTBL struct ID3D12RootSignatureVtbl d3d12_root_signature_vtbl;
+
 struct vkd3d_vk_global_procs
 {
     PFN_vkCreateInstance vkCreateInstance;
@@ -711,7 +721,6 @@ struct d3d12_fence
 
 static inline struct d3d12_fence *impl_from_ID3D12Fence1(ID3D12Fence1 *iface)
 {
-    extern CONST_VTBL struct ID3D12Fence1Vtbl d3d12_fence_vtbl;
     if (!iface)
         return NULL;
     assert(iface->lpVtbl == &d3d12_fence_vtbl);
@@ -762,7 +771,6 @@ struct d3d12_shared_fence
 
 static inline struct d3d12_shared_fence *shared_impl_from_ID3D12Fence1(ID3D12Fence1 *iface)
 {
-    extern CONST_VTBL struct ID3D12Fence1Vtbl d3d12_shared_fence_vtbl;
     if (!iface)
         return NULL;
     assert(iface->lpVtbl == &d3d12_shared_fence_vtbl);
@@ -779,8 +787,6 @@ HRESULT d3d12_shared_fence_create(struct d3d12_device *device,
 
 static inline bool is_shared_ID3D12Fence1(ID3D12Fence1 *iface)
 {
-    extern CONST_VTBL struct ID3D12Fence1Vtbl d3d12_shared_fence_vtbl;
-    extern CONST_VTBL struct ID3D12Fence1Vtbl d3d12_fence_vtbl;
     assert(iface->lpVtbl ==  &d3d12_shared_fence_vtbl || iface->lpVtbl == &d3d12_fence_vtbl);
 
     return iface->lpVtbl ==  &d3d12_shared_fence_vtbl;
@@ -1084,7 +1090,6 @@ ULONG d3d12_heap_decref(struct d3d12_heap *heap);
 
 static inline struct d3d12_heap *impl_from_ID3D12Heap1(ID3D12Heap1 *iface)
 {
-    extern CONST_VTBL struct ID3D12Heap1Vtbl d3d12_heap_vtbl;
     if (!iface)
         return NULL;
     assert(iface->lpVtbl == &d3d12_heap_vtbl);
@@ -1309,7 +1314,6 @@ HRESULT d3d12_resource_create_reserved(struct d3d12_device *device,
 
 static inline struct d3d12_resource *impl_from_ID3D12Resource2(ID3D12Resource2 *iface)
 {
-    extern CONST_VTBL struct ID3D12Resource2Vtbl d3d12_resource_vtbl;
     if (!iface)
         return NULL;
     assert(iface->lpVtbl == &d3d12_resource_vtbl);
@@ -1731,7 +1735,6 @@ uint32_t d3d12_device_find_shader_visible_descriptor_heap_offset(
 
 static inline struct d3d12_descriptor_heap *impl_from_ID3D12DescriptorHeap(ID3D12DescriptorHeap *iface)
 {
-    extern CONST_VTBL struct ID3D12DescriptorHeapVtbl d3d12_descriptor_heap_vtbl;
     if (!iface)
         return NULL;
     assert(iface->lpVtbl == &d3d12_descriptor_heap_vtbl);
@@ -1924,7 +1927,6 @@ HRESULT d3d12_query_heap_resolve_cpu(struct d3d12_query_heap *heap, D3D12_QUERY_
 
 static inline struct d3d12_query_heap *impl_from_ID3D12QueryHeap(ID3D12QueryHeap *iface)
 {
-    extern CONST_VTBL struct ID3D12QueryHeapVtbl d3d12_query_heap_vtbl;
     if (!iface)
         return NULL;
     assert(iface->lpVtbl == &d3d12_query_heap_vtbl);
@@ -2118,7 +2120,6 @@ void d3d12_root_signature_dec_ref(struct d3d12_root_signature *state);
 
 static inline struct d3d12_root_signature *impl_from_ID3D12RootSignature(ID3D12RootSignature *iface)
 {
-    extern CONST_VTBL struct ID3D12RootSignatureVtbl d3d12_root_signature_vtbl;
     if (!iface)
         return NULL;
     assert(iface->lpVtbl == &d3d12_root_signature_vtbl);
@@ -2575,7 +2576,6 @@ VkPipeline d3d12_pipeline_state_create_pipeline_variant(struct d3d12_pipeline_st
 
 static inline struct d3d12_pipeline_state *impl_from_ID3D12PipelineState(ID3D12PipelineState *iface)
 {
-    extern CONST_VTBL struct ID3D12PipelineStateVtbl d3d12_pipeline_state_vtbl;
     if (!iface)
         return NULL;
     assert(iface->lpVtbl == &d3d12_pipeline_state_vtbl);
@@ -4101,7 +4101,6 @@ HRESULT d3d12_command_signature_create(struct d3d12_device *device, struct d3d12
 
 static inline struct d3d12_command_signature *impl_from_ID3D12CommandSignature(ID3D12CommandSignature *iface)
 {
-    extern CONST_VTBL struct ID3D12CommandSignatureVtbl d3d12_command_signature_vtbl;
     if (!iface)
         return NULL;
     assert(iface->lpVtbl == &d3d12_command_signature_vtbl);
