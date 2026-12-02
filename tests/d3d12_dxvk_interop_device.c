@@ -1,6 +1,6 @@
 
 /*
- * Salkim modifications by Erhan Bilgili on 2026-11-30.
+ * Salkim modifications by Erhan Bilgili on 2026-11-30 and 2026-12-02.
  *
  * Copyright 2024 NVIDIA Corporation
  *
@@ -166,6 +166,50 @@ void test_vkd3d_dxvk_cmdbuf_interop(void)
     ID3D12GraphicsCommandList_Release(command_list);
     ID3D12CommandAllocator_Release(allocator);
     ID3D12DXVKInteropDevice1_Release(interop_device);
+    destroy_test_context(&context);
+}
+
+void test_cpu_visible_vidmem_heap(void)
+{
+    static const UINT64 sizes[] = {64 * 1024, 4 * 1024 * 1024};
+    D3D12_HEAP_DESC desc = {0}, actual;
+    ID3D12DXVKInteropDevice4 *interop;
+    struct test_context context;
+    ID3D12Heap *heap;
+    unsigned int i;
+    HRESULT hr;
+
+    if (!init_test_context(&context, NULL))
+        return;
+
+    if (FAILED(ID3D12Device_QueryInterface(context.device, &IID_ID3D12DXVKInteropDevice4, (void **)&interop)))
+    {
+        skip("CPU-visible video memory hint is unavailable.\n");
+        destroy_test_context(&context);
+        return;
+    }
+
+    desc.Properties.Type = D3D12_HEAP_TYPE_UPLOAD;
+    desc.Properties.CreationNodeMask = desc.Properties.VisibleNodeMask = 1;
+    desc.Alignment = D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT;
+    desc.Flags = D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS;
+    for (i = 0; i < ARRAY_SIZE(sizes); ++i)
+    {
+        desc.SizeInBytes = sizes[i];
+        hr = ID3D12DXVKInteropDevice4_CreateCpuVisibleVidmemHeap(interop, &desc, &IID_ID3D12Heap, (void **)&heap);
+        ok(hr == S_OK, "Heap %u, hr %#x.\n", i, hr);
+        if (FAILED(hr))
+            continue;
+
+        actual = ID3D12Heap_GetDesc(heap);
+        ok(actual.Properties.Type == desc.Properties.Type && actual.SizeInBytes == desc.SizeInBytes &&
+                actual.Flags == desc.Flags, "Heap %u changed its description.\n", i);
+        ID3D12Heap_Release(heap);
+    }
+
+    hr = ID3D12DXVKInteropDevice4_CreateCpuVisibleVidmemHeap(interop, NULL, &IID_ID3D12Heap, (void **)&heap);
+    ok(hr == E_INVALIDARG && !heap, "Invalid description, hr %#x.\n", hr);
+    ID3D12DXVKInteropDevice4_Release(interop);
     destroy_test_context(&context);
 }
 

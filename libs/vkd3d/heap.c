@@ -1,4 +1,6 @@
 /*
+ * Salkim modifications by Erhan Bilgili on 2026-12-02.
+ *
  * Copyright 2016 Józef Kucia for CodeWeavers
  * Copyright 2019 Conor McCarthy for CodeWeavers
  * Copyright 2021 Philip Rebohle for Valve Corporation
@@ -300,7 +302,7 @@ static HRESULT validate_heap_desc(struct d3d12_device *device, const D3D12_HEAP_
 }
 
 static HRESULT d3d12_heap_init(struct d3d12_heap *heap, struct d3d12_device *device,
-        const D3D12_HEAP_DESC *desc, void* host_address)
+        const D3D12_HEAP_DESC *desc, void *host_address, bool prefer_device_local)
 {
     struct vkd3d_allocate_heap_memory_info alloc_info;
     HRESULT hr;
@@ -335,6 +337,11 @@ static HRESULT d3d12_heap_init(struct d3d12_heap *heap, struct d3d12_device *dev
     {
         alloc_info.extra_allocation_flags = VKD3D_ALLOCATION_FLAG_ALLOW_IMAGE_SUBALLOCATION;
     }
+
+    if (prefer_device_local && desc->Properties.Type == D3D12_HEAP_TYPE_UPLOAD &&
+            !(desc->Flags & D3D12_HEAP_FLAG_SHARED_CROSS_ADAPTER) &&
+            !VKD3D_CONFIG_FLAG_IS_SET(NO_GPU_UPLOAD_HEAP) && !VKD3D_CONFIG_FLAG_IS_SET(FORCE_HOST_CACHED))
+        alloc_info.extra_allocation_flags |= VKD3D_ALLOCATION_FLAG_PREFER_DEVICE_LOCAL_UPLOAD;
 
     if (!(alloc_info.heap_desc.Flags & D3D12_HEAP_FLAG_DENY_BUFFERS))
         alloc_info.extra_allocation_flags |= VKD3D_ALLOCATION_FLAG_REQUIRE_ALIGNED_GPU_ADDRESS;
@@ -404,7 +411,7 @@ static HRESULT d3d12_heap_init(struct d3d12_heap *heap, struct d3d12_device *dev
 }
 
 HRESULT d3d12_heap_create(struct d3d12_device *device, const D3D12_HEAP_DESC *desc,
-        void* host_address, struct d3d12_heap **heap)
+        void *host_address, bool prefer_device_local, struct d3d12_heap **heap)
 {
     struct d3d12_heap *object;
     HRESULT hr;
@@ -412,7 +419,7 @@ HRESULT d3d12_heap_create(struct d3d12_device *device, const D3D12_HEAP_DESC *de
     if (!(object = vkd3d_malloc(sizeof(*object))))
         return E_OUTOFMEMORY;
 
-    if (FAILED(hr = d3d12_heap_init(object, device, desc, host_address)))
+    if (FAILED(hr = d3d12_heap_init(object, device, desc, host_address, prefer_device_local)))
     {
         vkd3d_free(object);
         return hr;
