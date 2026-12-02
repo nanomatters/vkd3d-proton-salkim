@@ -2,7 +2,7 @@
  * Salkim modifications by Erhan Bilgili on:
  * 2026-09-01, 2026-09-12, 2026-09-18, 2026-09-19, 2026-09-26,
  * 2026-10-03, 2026-10-10, 2026-11-27, 2026-11-28, 2026-11-29, 2026-11-30,
- * 2026-12-01.
+ * 2026-12-01, 2026-12-02.
  * Modification notice added on 2026-09-28.
  *
  * Copyright 2016 Józef Kucia for CodeWeavers
@@ -814,6 +814,7 @@ enum vkd3d_allocation_flag
     VKD3D_ALLOCATION_FLAG_INTERNAL_SCRATCH  = (1u << 6),
     VKD3D_ALLOCATION_FLAG_ALLOW_IMAGE_SUBALLOCATION  = (1u << 7),
     VKD3D_ALLOCATION_FLAG_REQUIRE_ALIGNED_GPU_ADDRESS = (1u << 8),
+    VKD3D_ALLOCATION_FLAG_PREFER_DEVICE_LOCAL_UPLOAD = (1u << 9),
 };
 
 #define VKD3D_MEMORY_CHUNK_SIZE (VKD3D_VA_BLOCK_SIZE * 8)
@@ -1081,7 +1082,7 @@ struct d3d12_heap
 };
 
 HRESULT d3d12_heap_create(struct d3d12_device *device, const D3D12_HEAP_DESC *desc,
-        void *host_address, struct d3d12_heap **heap);
+        void *host_address, bool prefer_device_local, struct d3d12_heap **heap);
 HRESULT d3d12_device_validate_custom_heap_type(struct d3d12_device *device,
         const D3D12_HEAP_PROPERTIES *heap_properties);
 
@@ -5697,7 +5698,7 @@ struct vkd3d_timestamp_profiler;
 typedef ID3D12ClusterDevice d3d12_device_vkd3d_ext_iface;
 
 /* ID3D12DXVKInteropDevice */
-typedef ID3D12DXVKInteropDevice3 d3d12_dxvk_interop_device_iface;
+typedef ID3D12DXVKInteropDevice4 d3d12_dxvk_interop_device_iface;
 
 /* ID3DLowLatencyDevice */
 typedef ID3DLowLatencyDevice d3d_low_latency_device_iface;

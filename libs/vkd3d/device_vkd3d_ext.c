@@ -1,6 +1,6 @@
 /*
  * Salkim modifications by Erhan Bilgili on:
- * 2026-09-01, 2026-09-19, 2026-10-03, 2026-10-04, 2026-11-28, 2026-11-29, 2026-11-30.
+ * 2026-09-01, 2026-09-19, 2026-10-03, 2026-10-04, 2026-11-28, 2026-11-29, 2026-11-30, 2026-12-02.
  * Modification notice added on 2026-09-28.
  *
  * * Copyright 2021 NVIDIA Corporation
@@ -1278,7 +1278,26 @@ static HRESULT STDMETHODCALLTYPE d3d12_dxvk_interop_device_GetVulkanHeapInfo(d3d
     return S_OK;
 }
 
-CONST_VTBL struct ID3D12DXVKInteropDevice3Vtbl d3d12_dxvk_interop_device_vtbl =
+static HRESULT STDMETHODCALLTYPE d3d12_dxvk_interop_device_CreateCpuVisibleVidmemHeap(d3d12_dxvk_interop_device_iface *iface,
+        const D3D12_HEAP_DESC *desc, REFIID iid, void **heap)
+{
+    struct d3d12_device *device = d3d12_device_from_ID3D12DXVKInteropDevice(iface);
+    struct d3d12_heap *object;
+    HRESULT hr;
+
+    if (!heap)
+        return E_POINTER;
+    *heap = NULL;
+    if (!desc || !iid)
+        return E_INVALIDARG;
+
+    if (FAILED(hr = d3d12_heap_create(device, desc, NULL, true, &object)))
+        return hr;
+
+    return return_interface(&object->ID3D12Heap_iface, &IID_ID3D12Heap, iid, heap);
+}
+
+CONST_VTBL struct ID3D12DXVKInteropDevice4Vtbl d3d12_dxvk_interop_device_vtbl =
 {
     /* IUnknown methods */
     d3d12_dxvk_interop_device_QueryInterface,
@@ -1310,6 +1329,8 @@ CONST_VTBL struct ID3D12DXVKInteropDevice3Vtbl d3d12_dxvk_interop_device_vtbl =
 
     /* ID3D12DXVKInteropDevice3 methods */
     d3d12_dxvk_interop_device_GetVulkanHeapInfo,
+    /* ID3D12DXVKInteropDevice4 methods */
+    d3d12_dxvk_interop_device_CreateCpuVisibleVidmemHeap,
 };
 
 void d3d12_device_notify_vk_swapchain_creation(struct d3d12_device *device, struct dxgi_vk_swap_chain *chain)

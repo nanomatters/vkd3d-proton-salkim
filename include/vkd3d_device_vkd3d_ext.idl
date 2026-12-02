@@ -1,5 +1,5 @@
 /*
- * Salkim modifications by Erhan Bilgili on 2026-11-29 and 2026-11-30.
+ * Salkim modifications by Erhan Bilgili on 2026-11-29, 2026-11-30 and 2026-12-02.
  *
  * * Copyright 2021 NVIDIA Corporation
  *
@@ -107,6 +107,18 @@ interface ID3D12DXVKInteropDevice3 : ID3D12DXVKInteropDevice2
      * If the heap has no Vulkan backing allocation yet, this method fails. */
     HRESULT GetVulkanHeapInfo(ID3D12Heap *heap, UINT64 *vk_memory, UINT64 *heap_offset,
             UINT32 *vk_memory_type);
+}
+
+[
+    uuid(33d8b5a1-a43c-4538-a215-f0fb8590d6b4),
+    object,
+    local,
+    pointer_default(unique)
+]
+interface ID3D12DXVKInteropDevice4 : ID3D12DXVKInteropDevice3
+{
+    /* Prefer CPU-visible local memory for this UPLOAD heap. */
+    HRESULT CreateCpuVisibleVidmemHeap(const D3D12_HEAP_DESC *desc, REFIID iid, void **heap);
 }
 
 [
