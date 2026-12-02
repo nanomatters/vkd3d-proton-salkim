@@ -1,7 +1,7 @@
 /*
  * Salkim modifications by Erhan Bilgili on:
  * 2026-09-11, 2026-09-26, 2026-09-30, 2026-10-03, 2026-10-14, 2026-10-30,
- * 2026-11-03, 2026-11-28, 2026-11-29, 2026-11-30.
+ * 2026-11-03, 2026-11-28, 2026-11-29, 2026-11-30, 2026-12-02.
  * Modification notice added on 2026-09-28.
  *
  * Copyright 2016 Józef Kucia for CodeWeavers
@@ -3921,7 +3921,8 @@ HRESULT STDMETHODCALLTYPE d3d12_device_QueryInterface(d3d12_device_iface *iface,
     if (IsEqualGUID(riid, &IID_ID3D12DXVKInteropDevice)
             || IsEqualGUID(riid, &IID_ID3D12DXVKInteropDevice1)
             || IsEqualGUID(riid, &IID_ID3D12DXVKInteropDevice2)
-            || IsEqualGUID(riid, &IID_ID3D12DXVKInteropDevice3))
+            || IsEqualGUID(riid, &IID_ID3D12DXVKInteropDevice3)
+            || IsEqualGUID(riid, &IID_ID3D12DXVKInteropDevice4))
     {
         d3d12_dxvk_interop_device_AddRef(&device->ID3D12DXVKInteropDevice_iface);
         *object = &device->ID3D12DXVKInteropDevice_iface;
@@ -7761,7 +7762,7 @@ static HRESULT STDMETHODCALLTYPE d3d12_device_OpenExistingHeapFromAddress1(
     heap_desc.Properties.VisibleNodeMask = 1;
     heap_desc.SizeInBytes = size;
 
-    if (FAILED(hr = d3d12_heap_create(device, &heap_desc, (void *)address, &object)))
+    if (FAILED(hr = d3d12_heap_create(device, &heap_desc, (void *)address, false, &object)))
     {
         if (ppHeap)
             *ppHeap = NULL;
@@ -7914,7 +7915,7 @@ static HRESULT STDMETHODCALLTYPE d3d12_device_CreateHeap1(d3d12_device_iface *if
     if (protected_session)
         FIXME("Ignoring protected session %p.\n", protected_session);
 
-    if (FAILED(hr = d3d12_heap_create(device, desc, NULL, &object)))
+    if (FAILED(hr = d3d12_heap_create(device, desc, NULL, false, &object)))
     {
         *heap = NULL;
         return hr;
@@ -10749,7 +10750,7 @@ static void d3d12_device_replace_vtable(struct d3d12_device *device)
 extern CONST_VTBL struct ID3D12NvShaderPipelineDeviceVtbl d3d12_nv_shader_pipeline_device_vtbl;
 extern CONST_VTBL struct ID3D12PartitionedTlasDeviceVtbl d3d12_ptlas_device_vtbl;
 extern CONST_VTBL struct ID3D12ClusterDeviceVtbl d3d12_device_vkd3d_ext_vtbl;
-extern CONST_VTBL struct ID3D12DXVKInteropDevice3Vtbl d3d12_dxvk_interop_device_vtbl;
+extern CONST_VTBL struct ID3D12DXVKInteropDevice4Vtbl d3d12_dxvk_interop_device_vtbl;
 extern CONST_VTBL struct ID3DLowLatencyDeviceVtbl d3d_low_latency_device_vtbl;
 extern CONST_VTBL struct IAmdExtAntiLagApiVtbl d3d_amd_ext_anti_lag_vtbl;
 

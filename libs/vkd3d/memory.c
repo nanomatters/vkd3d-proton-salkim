@@ -1,5 +1,5 @@
 /*
- * Salkim modifications by Erhan Bilgili on 2026-11-03 and 2026-11-28.
+ * Salkim modifications by Erhan Bilgili on 2026-11-03, 2026-11-28 and 2026-12-02.
  *
  * Copyright 2021 Philip Rebohle for Valve Corporation
  *
@@ -783,8 +783,10 @@ static D3D12_HEAP_TYPE vkd3d_normalize_heap_type(const D3D12_HEAP_PROPERTIES *he
     return D3D12_HEAP_TYPE_DEFAULT;
 }
 
-static HRESULT vkd3d_select_memory_flags(struct d3d12_device *device, const D3D12_HEAP_PROPERTIES *heap_properties, VkMemoryPropertyFlags *type_flags)
+static HRESULT vkd3d_select_memory_flags(struct d3d12_device *device,
+        const struct vkd3d_allocate_memory_info *info, VkMemoryPropertyFlags *type_flags)
 {
+    const D3D12_HEAP_PROPERTIES *heap_properties = &info->heap_properties;
     HRESULT hr;
     switch (heap_properties->Type)
     {
@@ -794,7 +796,9 @@ static HRESULT vkd3d_select_memory_flags(struct d3d12_device *device, const D3D1
 
         case D3D12_HEAP_TYPE_UPLOAD:
             *type_flags = device->memory_info.upload_heap_memory_properties;
-            if (vkd3d_atomic_uint32_load_explicit(&device->memory_info.has_used_gpu_upload_heap, vkd3d_memory_order_relaxed) == 1)
+            if (info->flags & VKD3D_ALLOCATION_FLAG_PREFER_DEVICE_LOCAL_UPLOAD)
+                *type_flags |= VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
+            else if (vkd3d_atomic_uint32_load_explicit(&device->memory_info.has_used_gpu_upload_heap, vkd3d_memory_order_relaxed) == 1)
             {
                 *type_flags &= ~VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
                 if (VKD3D_CONFIG_FLAG_IS_SET(LOG_MEMORY_BUDGET))
@@ -1410,7 +1414,7 @@ static HRESULT vkd3d_memory_allocation_init(struct vkd3d_memory_allocation *allo
 
     /* This also sort of validates the heap description,
      * so we want to do this before creating any objects */
-    if (FAILED(hr = vkd3d_select_memory_flags(device, &info->heap_properties, &type_flags)))
+    if (FAILED(hr = vkd3d_select_memory_flags(device, info, &type_flags)))
         return hr;
 
     /* Mask out optional memory properties as needed.
@@ -1593,12 +1597,14 @@ static HRESULT vkd3d_memory_allocation_init(struct vkd3d_memory_allocation *allo
     else if (info->flags & VKD3D_ALLOCATION_FLAG_NO_FALLBACK)
     {
         hr = vkd3d_try_allocate_device_memory(device, memory_requirements.size, type_flags,
-                type_mask, &flags_info, true, &allocation->device_allocation);
+                type_mask, &flags_info, !(info->flags & VKD3D_ALLOCATION_FLAG_PREFER_DEVICE_LOCAL_UPLOAD),
+                &allocation->device_allocation);
     }
     else
     {
         hr = vkd3d_allocate_device_memory(device, memory_requirements.size, type_flags,
-                type_mask, &flags_info, allocation->heap_type == D3D12_HEAP_TYPE_UPLOAD, &allocation->device_allocation);
+                type_mask, &flags_info, allocation->heap_type == D3D12_HEAP_TYPE_UPLOAD &&
+                !(info->flags & VKD3D_ALLOCATION_FLAG_PREFER_DEVICE_LOCAL_UPLOAD), &allocation->device_allocation);
     }
 
     if (FAILED(hr))
@@ -1984,10 +1990,8 @@ void vkd3d_memory_allocator_cleanup(struct vkd3d_memory_allocator *allocator, st
 }
 
 static HRESULT vkd3d_memory_allocator_try_add_chunk(struct vkd3d_memory_allocator *allocator, struct d3d12_device *device,
-        const D3D12_HEAP_PROPERTIES *heap_properties, D3D12_HEAP_FLAGS heap_flags, uint32_t type_mask,
-        VkMemoryPropertyFlags optional_properties,
-        VkBufferUsageFlags2KHR explicit_global_buffer_usage,
-        VkDeviceSize minimum_size,
+        const struct vkd3d_allocate_memory_info *request, D3D12_HEAP_FLAGS heap_flags,
+        uint32_t type_mask, VkMemoryPropertyFlags optional_properties,
         struct vkd3d_memory_chunk **chunk)
 {
     struct vkd3d_allocate_memory_info alloc_info;
@@ -1997,15 +2001,16 @@ static HRESULT vkd3d_memory_allocator_try_add_chunk(struct vkd3d_memory_allocato
     memset(&alloc_info, 0, sizeof(alloc_info));
     alloc_info.memory_requirements.alignment = 0;
     alloc_info.memory_requirements.memoryTypeBits = type_mask;
-    alloc_info.heap_properties = *heap_properties;
+    alloc_info.heap_properties = request->heap_properties;
     /* sub-allocations are always explicitly cleared if needed on the outside. */
     alloc_info.heap_flags = heap_flags | D3D12_HEAP_FLAG_CREATE_NOT_ZEROED;
-    alloc_info.flags = VKD3D_ALLOCATION_FLAG_NO_FALLBACK;
+    alloc_info.flags = VKD3D_ALLOCATION_FLAG_NO_FALLBACK |
+            (request->flags & VKD3D_ALLOCATION_FLAG_PREFER_DEVICE_LOCAL_UPLOAD);
     alloc_info.optional_memory_properties = optional_properties;
     alloc_info.vk_memory_priority = vkd3d_convert_to_vk_prio(D3D12_RESIDENCY_PRIORITY_NORMAL);
     alloc_info.explicit_global_buffer_usage = 0;
 
-    if (minimum_size < VKD3D_VA_BLOCK_SIZE)
+    if (request->memory_requirements.size < VKD3D_VA_BLOCK_SIZE)
         alloc_info.memory_requirements.size = VKD3D_MEMORY_CHUNK_SIZE;
     else
         alloc_info.memory_requirements.size = VKD3D_MEMORY_LARGE_CHUNK_SIZE;
@@ -2016,7 +2021,7 @@ static HRESULT vkd3d_memory_allocator_try_add_chunk(struct vkd3d_memory_allocato
         /* We always want GLOBAL buffer for suballocation, but the usage changes depending
          * on whether or not this is a buffer heap or not. */
         alloc_info.flags |= VKD3D_ALLOCATION_FLAG_GLOBAL_BUFFER;
-        alloc_info.explicit_global_buffer_usage = explicit_global_buffer_usage;
+        alloc_info.explicit_global_buffer_usage = request->explicit_global_buffer_usage;
     }
 
     /* Should normally request aligned GPU address for chunks, but it creates
@@ -2038,25 +2043,22 @@ static HRESULT vkd3d_memory_allocator_try_add_chunk(struct vkd3d_memory_allocato
 }
 
 static HRESULT vkd3d_memory_allocator_try_suballocate_memory(struct vkd3d_memory_allocator *allocator,
-        struct d3d12_device *device, const VkMemoryRequirements *memory_requirements, uint32_t type_mask,
-        VkMemoryPropertyFlags optional_properties,
-        const D3D12_HEAP_PROPERTIES *heap_properties, D3D12_HEAP_FLAGS heap_flags,
-        VkBufferUsageFlags2KHR explicit_global_buffer_usage,
-        struct vkd3d_memory_allocation *allocation)
+        struct d3d12_device *device, const struct vkd3d_allocate_memory_info *info,
+        uint32_t type_mask, VkMemoryPropertyFlags optional_properties, struct vkd3d_memory_allocation *allocation)
 {
     const D3D12_HEAP_FLAGS heap_flag_mask = ~(D3D12_HEAP_FLAG_CREATE_NOT_ZEROED |
             D3D12_HEAP_FLAG_CREATE_NOT_RESIDENT |
             D3D12_HEAP_FLAG_ALLOW_SHADER_ATOMICS |
             D3D12_HEAP_FLAG_ALLOW_DISPLAY);
 
+    const D3D12_HEAP_FLAGS heap_flags = info->heap_flags & heap_flag_mask;
     D3D12_HEAP_TYPE normalized_heap_type;
     struct vkd3d_memory_chunk *chunk;
     HRESULT hr;
     size_t i;
 
-    heap_flags &= heap_flag_mask;
-    type_mask &= memory_requirements->memoryTypeBits;
-    normalized_heap_type = vkd3d_normalize_heap_type(heap_properties);
+    type_mask &= info->memory_requirements.memoryTypeBits;
+    normalized_heap_type = vkd3d_normalize_heap_type(&info->heap_properties);
 
     for (i = 0; i < allocator->chunks_count; i++)
     {
@@ -2067,25 +2069,24 @@ static HRESULT vkd3d_memory_allocator_try_suballocate_memory(struct vkd3d_memory
          * Beyond that, there's just a distinction which explicit global buffer usage we have.
          * In practice, we're toggling between BUFFER heaps and non-BUFFER heaps here. */
         if (chunk->allocation.heap_type != normalized_heap_type ||
-                chunk->allocation.explicit_global_buffer_usage != explicit_global_buffer_usage)
+                chunk->allocation.explicit_global_buffer_usage != info->explicit_global_buffer_usage)
             continue;
 
         /* Filter out unsupported memory types */
         if (!(type_mask & (1u << chunk->allocation.device_allocation.vk_memory_type)))
             continue;
 
-        if (SUCCEEDED(hr = vkd3d_memory_chunk_allocate_range(chunk, memory_requirements, allocation)))
+        if (SUCCEEDED(hr = vkd3d_memory_chunk_allocate_range(chunk, &info->memory_requirements, allocation)))
             return hr;
     }
 
     /* Try allocating a new chunk on one of the supported memory type
      * before the caller falls back to potentially slower memory */
-    if (FAILED(hr = vkd3d_memory_allocator_try_add_chunk(allocator, device, heap_properties,
-            heap_flags, type_mask, optional_properties,
-            explicit_global_buffer_usage, memory_requirements->size, &chunk)))
+    if (FAILED(hr = vkd3d_memory_allocator_try_add_chunk(allocator, device, info, heap_flags,
+            type_mask, optional_properties, &chunk)))
         return hr;
 
-    return vkd3d_memory_chunk_allocate_range(chunk, memory_requirements, allocation);
+    return vkd3d_memory_chunk_allocate_range(chunk, &info->memory_requirements, allocation);
 }
 
 void vkd3d_free_memory(struct d3d12_device *device, struct vkd3d_memory_allocator *allocator,
@@ -2114,12 +2115,11 @@ static HRESULT vkd3d_suballocate_memory(struct d3d12_device *device, struct vkd3
         const struct vkd3d_allocate_memory_info *info, struct vkd3d_memory_allocation *allocation)
 {
     const VkMemoryPropertyFlags optional_flags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
-    VkMemoryRequirements memory_requirements = info->memory_requirements;
     uint32_t required_mask, optional_mask;
     VkMemoryPropertyFlags type_flags;
     HRESULT hr;
 
-    if (FAILED(hr = vkd3d_select_memory_flags(device, &info->heap_properties, &type_flags)))
+    if (FAILED(hr = vkd3d_select_memory_flags(device, info, &type_flags)))
         return hr;
 
     /* Prefer device-local memory if allowed for this allocation */
@@ -2129,16 +2129,12 @@ static HRESULT vkd3d_suballocate_memory(struct d3d12_device *device, struct vkd3
     pthread_mutex_lock(&allocator->mutex);
 
     hr = vkd3d_memory_allocator_try_suballocate_memory(allocator, device,
-            &memory_requirements, optional_mask, 0, &info->heap_properties,
-            info->heap_flags, info->explicit_global_buffer_usage, allocation);
+            info, optional_mask, 0, allocation);
 
     if (FAILED(hr) && (required_mask & ~optional_mask))
     {
         hr = vkd3d_memory_allocator_try_suballocate_memory(allocator, device,
-                &memory_requirements, required_mask & ~optional_mask,
-                optional_flags,
-                &info->heap_properties, info->heap_flags, info->explicit_global_buffer_usage,
-                allocation);
+                info, required_mask & ~optional_mask, optional_flags, allocation);
     }
 
     pthread_mutex_unlock(&allocator->mutex);
