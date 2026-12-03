@@ -45,6 +45,7 @@ void test_raytracing_lss_shader_opcode_support(void)
         POSITION_FETCH = 1u << 5,
         CLUSTERS = 1u << 6,
         ANY_GEOMETRY = 1u << 7,
+        DXR_1_1 = 1u << 8,
     };
     static const struct
     {
@@ -53,8 +54,8 @@ void test_raytracing_lss_shader_opcode_support(void)
     tests[] =
     {
         {NV_EXTN_OP_RT_GET_CLUSTER_ID, CLUSTERS | PIPELINE},
-        {NV_EXTN_OP_RT_GET_CANDIDATE_CLUSTER_ID, CLUSTERS | QUERY},
-        {NV_EXTN_OP_RT_GET_COMMITTED_CLUSTER_ID, CLUSTERS | QUERY},
+        {NV_EXTN_OP_RT_GET_CANDIDATE_CLUSTER_ID, CLUSTERS | QUERY | DXR_1_1},
+        {NV_EXTN_OP_RT_GET_COMMITTED_CLUSTER_ID, CLUSTERS | QUERY | DXR_1_1},
         {NV_EXTN_OP_HIT_OBJECT_GET_CLUSTER_ID, CLUSTERS | PIPELINE | SER},
         {NV_EXTN_OP_RT_TRIANGLE_OBJECT_POSITIONS, POSITION_FETCH | PIPELINE},
         {NV_EXTN_OP_RT_CANDIDATE_TRIANGLE_OBJECT_POSITIONS, POSITION_FETCH | QUERY},
@@ -80,6 +81,7 @@ void test_raytracing_lss_shader_opcode_support(void)
         {NV_EXTN_OP_RT_CANDIDATE_BUILTIN_PRIMITIVE_RAY_T, ANY_GEOMETRY | QUERY},
         {NV_EXTN_OP_RT_COMMIT_NONOPAQUE_BUILTIN_PRIMITIVE_HIT, ANY_GEOMETRY | QUERY},
     };
+    D3D12_FEATURE_DATA_D3D12_OPTIONS5 options5;
     VkPhysicalDeviceRayTracingLinearSweptSpheresFeaturesNV lss;
     ID3D12ClusterDevice *cluster_device;
     VkPhysicalDeviceRayTracingPositionFetchFeaturesKHR positions = {0};
@@ -150,6 +152,9 @@ void test_raytracing_lss_shader_opcode_support(void)
         supported |= CLUSTERS;
         ID3D12ClusterDevice_Release(cluster_device);
     }
+    if (SUCCEEDED(ID3D12Device_CheckFeatureSupport(context.device, D3D12_FEATURE_D3D12_OPTIONS5, &options5, sizeof(options5))) &&
+            options5.RaytracingTier >= D3D12_RAYTRACING_TIER_1_1)
+        supported |= DXR_1_1;
     if (supported & (SPHERES | LSS))
         supported |= ANY_GEOMETRY;
 

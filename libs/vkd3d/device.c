@@ -3891,6 +3891,14 @@ HRESULT STDMETHODCALLTYPE d3d12_device_QueryInterface(d3d12_device_iface *iface,
         return S_OK;
     }
 
+    if (IsEqualGUID(riid, &IID_ID3D12NvShaderDefaultDevice) && device->vendor_hacks.nv_shader.initialized &&
+            d3d12_device_supports_clusters(device))
+    {
+        ID3D12Device15_AddRef(iface);
+        *object = &device->ID3D12NvShaderDefaultDevice_iface;
+        return S_OK;
+    }
+
     if (IsEqualGUID(riid, &IID_ID3D12NvShaderPipelineDevice) ||
             (IsEqualGUID(riid, &IID_ID3D12NvShaderPipelineDevice1) && d3d12_device_supports_nv_warp_ops(device, false)))
     {
@@ -10748,6 +10756,7 @@ static void d3d12_device_replace_vtable(struct d3d12_device *device)
     }
 }
 
+extern CONST_VTBL struct ID3D12NvShaderDefaultDeviceVtbl d3d12_nv_shader_default_device_vtbl;
 extern CONST_VTBL struct ID3D12NvShaderPipelineDevice1Vtbl d3d12_nv_shader_pipeline_device_vtbl;
 extern CONST_VTBL struct ID3D12PartitionedTlasDeviceVtbl d3d12_ptlas_device_vtbl;
 extern CONST_VTBL struct ID3D12ClusterDeviceVtbl d3d12_device_vkd3d_ext_vtbl;
@@ -10850,6 +10859,7 @@ static HRESULT d3d12_device_init(struct d3d12_device *device,
     spinlock_init(&device->low_latency_swapchain_spinlock);
 
     device->ID3D12DeviceExt_iface.lpVtbl = &d3d12_device_vkd3d_ext_vtbl;
+    device->ID3D12NvShaderDefaultDevice_iface.lpVtbl = &d3d12_nv_shader_default_device_vtbl;
     device->ID3D12NvShaderPipelineDevice_iface.lpVtbl = &d3d12_nv_shader_pipeline_device_vtbl;
     device->ID3D12PartitionedTlasDevice_iface.lpVtbl = &d3d12_ptlas_device_vtbl;
     device->ID3D12DXVKInteropDevice_iface.lpVtbl = &d3d12_dxvk_interop_device_vtbl;
@@ -11188,15 +11198,10 @@ bool d3d12_device_validate_shader_meta(struct d3d12_device *device, const struct
         return false;
     }
 
-    if (meta->flags & VKD3D_SHADER_META_FLAG_USES_RAY_QUERY)
+    if ((meta->flags & VKD3D_SHADER_META_FLAG_USES_RAY_QUERY) && !d3d12_device_supports_ray_queries(device))
     {
-        if (device->d3d12_caps.options5.RaytracingTier < D3D12_RAYTRACING_TIER_1_1 ||
-                !device->device_info.ray_query_features.rayQuery ||
-                !d3d12_device_supports_ray_tracing_tier_1_0(device))
-        {
-            ERR("Requested rayquery but not exposed by device.\n");
-            return false;
-        }
+        ERR("Requested rayquery but not exposed by device.\n");
+        return false;
     }
 
     return true;
