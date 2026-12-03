@@ -1,5 +1,5 @@
 /*
- * Salkim modifications by Erhan Bilgili on 2026-11-29, 2026-11-30 and 2026-12-02.
+ * Salkim modifications by Erhan Bilgili on 2026-11-29, 2026-11-30, 2026-12-02, 2026-12-03.
  *
  * * Copyright 2021 NVIDIA Corporation
  *
@@ -283,5 +283,18 @@ interface ID3D12PartitionedTlasDevice : IUnknown
 interface ID3D12NvShaderPipelineDevice : IUnknown
 {
     HRESULT CreateComputePipelineStateWithSlot(const D3D12_COMPUTE_PIPELINE_STATE_DESC *desc,
+            UINT slot, UINT space, ID3D12PipelineState **pipeline_state);
+}
+
+[
+    uuid(ca8add36-e907-44cd-ac4f-b56f4c726637),
+    object,
+    local,
+    pointer_default(unique)
+]
+interface ID3D12NvShaderPipelineDevice1 : ID3D12NvShaderPipelineDevice
+{
+    HRESULT SetWarpShaderSlot(UINT slot, UINT space, BOOL local_thread);
+    HRESULT CreateComputePipelineStateWithWarpSlot(const D3D12_COMPUTE_PIPELINE_STATE_DESC *desc,
             UINT slot, UINT space, ID3D12PipelineState **pipeline_state);
 }

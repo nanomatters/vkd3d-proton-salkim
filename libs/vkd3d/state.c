@@ -1,6 +1,6 @@
 /*
  * Salkim modifications by Erhan Bilgili on:
- * 2026-09-08, 2026-09-22, 2026-11-27, 2026-11-30.
+ * 2026-09-08, 2026-09-22, 2026-11-27, 2026-11-30, 2026-12-03.
  * Modification notice added on 2026-09-28.
  *
  * Copyright 2016 Józef Kucia for CodeWeavers
@@ -3152,8 +3152,7 @@ static void d3d12_pipeline_state_init_compile_arguments(struct d3d12_pipeline_st
     compile_arguments->parameter_count = state->graphics.cached_desc.shader_parameters_count;
     compile_arguments->parameters = state->graphics.cached_desc.shader_parameters;
 
-    compile_arguments->nv_shader_extn_uav_slot = state->nv_shader_extn.uav_slot;
-    compile_arguments->nv_shader_extn_uav_space = state->nv_shader_extn.uav_space;
+    compile_arguments->nv_shader_extn = state->nv_shader_extn;
 
     if (stage == VK_SHADER_STAGE_FRAGMENT_BIT)
     {
