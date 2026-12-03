@@ -1,5 +1,5 @@
 /*
- * Salkim modifications by Erhan Bilgili on 2026-11-28.
+ * Salkim modifications by Erhan Bilgili on 2026-11-28, 2026-12-03.
  *
  * Copyright 2024 Hans-Kristian Arntzen for Valve Corporation
  *
@@ -2188,8 +2188,7 @@ static HRESULT d3d12_wg_state_object_convert_entry_point(
     compile_args.max_subgroup_size = object->device->d3d12_caps.options1.WaveLaneCountMax;
     /* Don't care about wave size promotion in RT. */
     compile_args.quirks = &object->device->workarounds.quirks;
-    compile_args.nv_shader_extn_uav_slot = nv_shader_extn.uav_slot;
-    compile_args.nv_shader_extn_uav_space = nv_shader_extn.uav_space;
+    compile_args.nv_shader_extn = nv_shader_extn;
 
     if (VKD3D_CONFIG_FLAG_IS_SET(DRIVER_VERSION_SENSITIVE_SHADERS))
     {

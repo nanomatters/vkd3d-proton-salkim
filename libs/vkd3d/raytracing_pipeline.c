@@ -1,5 +1,5 @@
 /*
- * Salkim modifications by Erhan Bilgili on 2026-11-28 and 2026-11-29.
+ * Salkim modifications by Erhan Bilgili on 2026-11-28, 2026-11-29, 2026-12-03.
  *
  * Copyright 2021 Hans-Kristian Arntzen for Valve Corporation
  *
@@ -1948,8 +1948,7 @@ static HRESULT d3d12_state_object_compile_pipeline_variant(struct d3d12_rt_state
         compile_args.driver_version = object->device->device_info.properties2.properties.driverVersion;
     }
 
-    compile_args.nv_shader_extn_uav_slot = nv_shader_extn.uav_slot;
-    compile_args.nv_shader_extn_uav_space = nv_shader_extn.uav_space;
+    compile_args.nv_shader_extn = nv_shader_extn;
 
     memset(&shader_interface_info, 0, sizeof(shader_interface_info));
     shader_interface_info.min_ssbo_alignment = d3d12_device_get_ssbo_alignment(object->device);
