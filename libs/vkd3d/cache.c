@@ -2749,6 +2749,9 @@ void vkd3d_pipeline_cache_compat_from_state_desc(struct vkd3d_pipeline_cache_com
         H32(nv_shader_extn.uav_space);
         if (nv_shader_extn.scope != VKD3D_NV_SHADER_SCOPE_ALL)
             H32(nv_shader_extn.scope);
+        if (nv_shader_extn.scope == VKD3D_NV_SHADER_SCOPE_OPCODE_MASK)
+            for (i = 0; i < ARRAY_SIZE(nv_shader_extn.opcode_mask); ++i)
+                H32(nv_shader_extn.opcode_mask[i]);
     }
 #undef H8
 #undef H32

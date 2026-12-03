@@ -298,3 +298,17 @@ interface ID3D12NvShaderPipelineDevice1 : ID3D12NvShaderPipelineDevice
     HRESULT CreateComputePipelineStateWithWarpSlot(const D3D12_COMPUTE_PIPELINE_STATE_DESC *desc,
             UINT slot, UINT space, ID3D12PipelineState **pipeline_state);
 }
+
+[
+    uuid(85194de3-3e52-4832-bb7e-5e14d25dd506),
+    object,
+    local,
+    pointer_default(unique)
+]
+interface ID3D12NvShaderDefaultDevice : IUnknown
+{
+    BOOL IsShaderOpCodeSupported(UINT opcode);
+    HRESULT SetShaderSlot(UINT slot, UINT space, BOOL local_thread);
+    HRESULT CreateComputePipelineStateWithSlot(const D3D12_COMPUTE_PIPELINE_STATE_DESC *desc,
+            UINT slot, UINT space, ID3D12PipelineState **pipeline_state);
+}
