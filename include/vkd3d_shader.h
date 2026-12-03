@@ -638,6 +638,7 @@ enum vkd3d_nv_shader_scope
     VKD3D_NV_SHADER_SCOPE_ALL,
     VKD3D_NV_SHADER_SCOPE_WARP,
     VKD3D_NV_SHADER_SCOPE_LANE_ID,
+    VKD3D_NV_SHADER_SCOPE_OPCODE_MASK,
 };
 
 struct vkd3d_nv_shader_extn
@@ -645,6 +646,7 @@ struct vkd3d_nv_shader_extn
     uint32_t uav_slot;
     uint32_t uav_space;
     enum vkd3d_nv_shader_scope scope;
+    uint32_t opcode_mask[4];
 };
 
 struct vkd3d_shader_compile_arguments

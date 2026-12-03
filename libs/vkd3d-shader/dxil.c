@@ -1402,8 +1402,16 @@ static int vkd3d_dxil_converter_set_options(dxil_spv_converter converter,
             const dxil_spv_option_nvapi_warp warp = {{DXIL_SPV_OPTION_NVAPI_WARP},
                     slot->uav_slot, slot->uav_space, slot->scope == VKD3D_NV_SHADER_SCOPE_WARP};
 
-            if (dxil_spv_converter_add_option(converter, slot->scope == VKD3D_NV_SHADER_SCOPE_ALL
-                    ? &all.base : &warp.base) != DXIL_SPV_SUCCESS)
+            dxil_spv_option_nvapi_opcode_mask masked = {{DXIL_SPV_OPTION_NVAPI_OPCODE_MASK}, slot->uav_slot, slot->uav_space};
+            const dxil_spv_option_base *option = slot->scope == VKD3D_NV_SHADER_SCOPE_ALL ? &all.base : &warp.base;
+
+            if (slot->scope == VKD3D_NV_SHADER_SCOPE_OPCODE_MASK)
+            {
+                STATIC_ASSERT(sizeof(slot->opcode_mask) == sizeof(masked.opcode_mask));
+                memcpy(masked.opcode_mask, slot->opcode_mask, sizeof(masked.opcode_mask));
+                option = &masked.base;
+            }
+            if (dxil_spv_converter_add_option(converter, option) != DXIL_SPV_SUCCESS)
             {
                 ERR("dxil-spirv does not support the requested NVAPI shader slot.\n");
                 return VKD3D_ERROR_NOT_IMPLEMENTED;

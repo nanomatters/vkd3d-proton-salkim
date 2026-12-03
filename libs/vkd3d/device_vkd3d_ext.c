@@ -750,8 +750,7 @@ static BOOL STDMETHODCALLTYPE d3d12_device_vkd3d_ext_IsNvShaderExtnOpCodeSupport
                     device->device_info.ray_tracing_pipeline_features.rayTracingPipeline;
         case NV_EXTN_OP_RT_GET_CANDIDATE_CLUSTER_ID:
         case NV_EXTN_OP_RT_GET_COMMITTED_CLUSTER_ID:
-            return d3d12_device_supports_clusters(device) &&
-                    device->device_info.ray_query_features.rayQuery;
+            return d3d12_device_supports_clusters(device) && d3d12_device_supports_ray_queries(device);
         case NV_EXTN_OP_HIT_OBJECT_GET_CLUSTER_ID:
             return d3d12_device_supports_clusters(device) &&
                     device->device_info.ray_tracing_pipeline_features.rayTracingPipeline &&
@@ -1847,4 +1846,80 @@ CONST_VTBL struct ID3D12NvShaderPipelineDevice1Vtbl d3d12_nv_shader_pipeline_dev
     nv_shader_pipeline_device_CreateComputePipelineStateWithSlot,
     nv_shader_pipeline_device_SetWarpShaderSlot,
     nv_shader_pipeline_device_CreateComputePipelineStateWithWarpSlot,
+};
+
+static inline struct d3d12_device *nv_shader_default_device_from_iface(ID3D12NvShaderDefaultDevice *iface)
+{
+    return CONTAINING_RECORD(iface, struct d3d12_device, ID3D12NvShaderDefaultDevice_iface);
+}
+
+static HRESULT STDMETHODCALLTYPE nv_shader_default_device_QueryInterface(ID3D12NvShaderDefaultDevice *iface,
+        REFIID iid, void **object)
+{
+    return ID3D12Device15_QueryInterface(&nv_shader_default_device_from_iface(iface)->ID3D12Device_iface, iid, object);
+}
+
+static ULONG STDMETHODCALLTYPE nv_shader_default_device_AddRef(ID3D12NvShaderDefaultDevice *iface)
+{
+    return ID3D12Device15_AddRef(&nv_shader_default_device_from_iface(iface)->ID3D12Device_iface);
+}
+
+static ULONG STDMETHODCALLTYPE nv_shader_default_device_Release(ID3D12NvShaderDefaultDevice *iface)
+{
+    return ID3D12Device15_Release(&nv_shader_default_device_from_iface(iface)->ID3D12Device_iface);
+}
+
+static const uint8_t nv_default_shader_opcodes[] =
+{
+    NV_EXTN_OP_GET_LANE_ID, NV_EXTN_OP_VOTE_ALL, NV_EXTN_OP_VOTE_ANY, NV_EXTN_OP_VOTE_BALLOT,
+    NV_EXTN_OP_RT_GET_CLUSTER_ID, NV_EXTN_OP_RT_GET_CANDIDATE_CLUSTER_ID, NV_EXTN_OP_RT_GET_COMMITTED_CLUSTER_ID,
+};
+
+static BOOL STDMETHODCALLTYPE nv_shader_default_device_IsShaderOpCodeSupported(ID3D12NvShaderDefaultDevice *iface, UINT op)
+{
+    struct d3d12_device *device = nv_shader_default_device_from_iface(iface);
+    unsigned int i;
+
+    for (i = 0; i < ARRAY_SIZE(nv_default_shader_opcodes); i++)
+        if (nv_default_shader_opcodes[i] == op)
+            return d3d12_device_vkd3d_ext_IsNvShaderExtnOpCodeSupported(&device->ID3D12DeviceExt_iface, op);
+    return FALSE;
+}
+
+static struct vkd3d_nv_shader_extn nv_shader_default_slot(struct d3d12_device *device, UINT slot, UINT space)
+{
+    struct vkd3d_nv_shader_extn extn = {slot, space, VKD3D_NV_SHADER_SCOPE_OPCODE_MASK};
+    unsigned int i, op;
+
+    for (i = 0; i < ARRAY_SIZE(nv_default_shader_opcodes); i++)
+    {
+        op = nv_default_shader_opcodes[i];
+        if (d3d12_device_vkd3d_ext_IsNvShaderExtnOpCodeSupported(&device->ID3D12DeviceExt_iface, op))
+            extn.opcode_mask[op / 32] |= 1u << (op % 32);
+    }
+    return extn;
+}
+
+static HRESULT STDMETHODCALLTYPE nv_shader_default_device_SetShaderSlot(ID3D12NvShaderDefaultDevice *iface,
+        UINT slot, UINT space, BOOL local_thread)
+{
+    struct d3d12_device *device = nv_shader_default_device_from_iface(iface);
+    return d3d12_device_set_nv_shader_slot(device, nv_shader_default_slot(device, slot, space), local_thread);
+}
+
+static HRESULT STDMETHODCALLTYPE nv_shader_default_device_CreateComputePipelineStateWithSlot(ID3D12NvShaderDefaultDevice *iface,
+        const D3D12_COMPUTE_PIPELINE_STATE_DESC *desc, UINT slot, UINT space, ID3D12PipelineState **pipeline_state)
+{
+    struct d3d12_device *device = nv_shader_default_device_from_iface(iface);
+    return nv_shader_create_compute_pipeline(device, desc, nv_shader_default_slot(device, slot, space), pipeline_state);
+}
+
+CONST_VTBL struct ID3D12NvShaderDefaultDeviceVtbl d3d12_nv_shader_default_device_vtbl =
+{
+    nv_shader_default_device_QueryInterface,
+    nv_shader_default_device_AddRef,
+    nv_shader_default_device_Release,
+    nv_shader_default_device_IsShaderOpCodeSupported,
+    nv_shader_default_device_SetShaderSlot,
+    nv_shader_default_device_CreateComputePipelineStateWithSlot,
 };

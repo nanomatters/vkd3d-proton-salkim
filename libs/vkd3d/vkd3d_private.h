@@ -5970,6 +5970,7 @@ struct d3d12_device
     d3d12_device_iface ID3D12Device_iface;
     d3d12_device_vkd3d_ext_iface ID3D12DeviceExt_iface;
     ID3D12PartitionedTlasDevice ID3D12PartitionedTlasDevice_iface;
+    ID3D12NvShaderDefaultDevice ID3D12NvShaderDefaultDevice_iface;
     ID3D12NvShaderPipelineDevice1 ID3D12NvShaderPipelineDevice_iface;
     d3d12_dxvk_interop_device_iface ID3D12DXVKInteropDevice_iface;
     d3d_low_latency_device_iface ID3DLowLatencyDevice_iface;
@@ -6398,6 +6399,12 @@ static inline bool d3d12_device_use_ssbo_root_descriptors(struct d3d12_device *d
 bool d3d12_device_supports_variable_shading_rate_tier_1(struct d3d12_device *device);
 bool d3d12_device_supports_variable_shading_rate_tier_2(struct d3d12_device *device);
 bool d3d12_device_supports_ray_tracing_tier_1_0(const struct d3d12_device *device);
+static inline bool d3d12_device_supports_ray_queries(const struct d3d12_device *device)
+{
+    return device->d3d12_caps.options5.RaytracingTier >= D3D12_RAYTRACING_TIER_1_1 &&
+            device->device_info.ray_query_features.rayQuery && d3d12_device_supports_ray_tracing_tier_1_0(device);
+}
+
 static inline bool d3d12_device_supports_partitioned_tlas(const struct d3d12_device *device)
 {
     return device->device_info.ptlas_features.partitionedAccelerationStructure &&
