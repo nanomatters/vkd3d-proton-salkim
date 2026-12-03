@@ -1,7 +1,7 @@
 /*
  * Salkim modifications by Erhan Bilgili on:
  * 2026-09-11, 2026-09-26, 2026-09-30, 2026-10-03, 2026-10-14, 2026-10-30,
- * 2026-11-03, 2026-11-28, 2026-11-29, 2026-11-30, 2026-12-02.
+ * 2026-11-03, 2026-11-28, 2026-11-29, 2026-11-30, 2026-12-02, 2026-12-03.
  * Modification notice added on 2026-09-28.
  *
  * Copyright 2016 Józef Kucia for CodeWeavers
@@ -3891,7 +3891,8 @@ HRESULT STDMETHODCALLTYPE d3d12_device_QueryInterface(d3d12_device_iface *iface,
         return S_OK;
     }
 
-    if (IsEqualGUID(riid, &IID_ID3D12NvShaderPipelineDevice))
+    if (IsEqualGUID(riid, &IID_ID3D12NvShaderPipelineDevice) ||
+            (IsEqualGUID(riid, &IID_ID3D12NvShaderPipelineDevice1) && d3d12_device_supports_nv_warp_ops(device, false)))
     {
         ID3D12Device15_AddRef(iface);
         *object = &device->ID3D12NvShaderPipelineDevice_iface;
@@ -10747,7 +10748,7 @@ static void d3d12_device_replace_vtable(struct d3d12_device *device)
     }
 }
 
-extern CONST_VTBL struct ID3D12NvShaderPipelineDeviceVtbl d3d12_nv_shader_pipeline_device_vtbl;
+extern CONST_VTBL struct ID3D12NvShaderPipelineDevice1Vtbl d3d12_nv_shader_pipeline_device_vtbl;
 extern CONST_VTBL struct ID3D12PartitionedTlasDeviceVtbl d3d12_ptlas_device_vtbl;
 extern CONST_VTBL struct ID3D12ClusterDeviceVtbl d3d12_device_vkd3d_ext_vtbl;
 extern CONST_VTBL struct ID3D12DXVKInteropDevice4Vtbl d3d12_dxvk_interop_device_vtbl;

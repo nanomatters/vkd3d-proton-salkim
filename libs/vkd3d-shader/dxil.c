@@ -1,7 +1,7 @@
 /*
  * Salkim modifications by Erhan Bilgili on:
  * 2026-09-22, 2026-09-26, 2026-10-03, 2026-10-14, 2026-11-27,
- * 2026-11-29.
+ * 2026-11-29, 2026-12-03.
  * Modification notice added on 2026-09-28.
  *
  * Copyright 2020 Hans-Kristian Arntzen for Valve Corporation
@@ -1394,14 +1394,18 @@ static int vkd3d_dxil_converter_set_options(dxil_spv_converter converter,
             }
         }
 
-        if (compiler_args->nv_shader_extn_uav_slot != UINT32_MAX)
+        if (compiler_args->nv_shader_extn.uav_slot != UINT32_MAX)
         {
-            const dxil_spv_option_nvapi helper =
-                    { { DXIL_SPV_OPTION_NVAPI },
-                    DXIL_SPV_TRUE, compiler_args->nv_shader_extn_uav_slot, compiler_args->nv_shader_extn_uav_space };
-            if (dxil_spv_converter_add_option(converter, &helper.base) != DXIL_SPV_SUCCESS)
+            const struct vkd3d_nv_shader_extn *slot = &compiler_args->nv_shader_extn;
+            const dxil_spv_option_nvapi all = {{DXIL_SPV_OPTION_NVAPI},
+                    DXIL_SPV_TRUE, slot->uav_slot, slot->uav_space};
+            const dxil_spv_option_nvapi_warp warp = {{DXIL_SPV_OPTION_NVAPI_WARP},
+                    slot->uav_slot, slot->uav_space, slot->scope == VKD3D_NV_SHADER_SCOPE_WARP};
+
+            if (dxil_spv_converter_add_option(converter, slot->scope == VKD3D_NV_SHADER_SCOPE_ALL
+                    ? &all.base : &warp.base) != DXIL_SPV_SUCCESS)
             {
-                ERR("dxil-spirv does not support NVAPI.\n");
+                ERR("dxil-spirv does not support the requested NVAPI shader slot.\n");
                 return VKD3D_ERROR_NOT_IMPLEMENTED;
             }
         }

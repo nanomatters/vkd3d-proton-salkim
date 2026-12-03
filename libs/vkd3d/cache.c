@@ -1,5 +1,5 @@
 /*
- * Salkim modifications by Erhan Bilgili on 2026-11-30.
+ * Salkim modifications by Erhan Bilgili on 2026-11-30, 2026-12-03.
  *
  * Copyright 2020 Philip Rebohle for Valve Corporation
  * Copyright 2022 Hans-Kristian Arntzen for Valve Corporation
@@ -2747,6 +2747,8 @@ void vkd3d_pipeline_cache_compat_from_state_desc(struct vkd3d_pipeline_cache_com
     {
         H32(nv_shader_extn.uav_slot);
         H32(nv_shader_extn.uav_space);
+        if (nv_shader_extn.scope != VKD3D_NV_SHADER_SCOPE_ALL)
+            H32(nv_shader_extn.scope);
     }
 #undef H8
 #undef H32

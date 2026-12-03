@@ -1,6 +1,6 @@
 /*
  * Salkim modifications by Erhan Bilgili on:
- * 2026-09-26, 2026-10-03, 2026-11-27, 2026-11-28, 2026-11-29, 2026-11-30.
+ * 2026-09-26, 2026-10-03, 2026-11-27, 2026-11-28, 2026-11-29, 2026-11-30, 2026-12-03.
  * Modification notice added on 2026-09-28.
  *
  * Copyright 2017-2019 Józef Kucia for CodeWeavers
@@ -633,6 +633,20 @@ struct vkd3d_shader_quirk_info
     vkd3d_shader_quirks_t global_quirks;
 };
 
+enum vkd3d_nv_shader_scope
+{
+    VKD3D_NV_SHADER_SCOPE_ALL,
+    VKD3D_NV_SHADER_SCOPE_WARP,
+    VKD3D_NV_SHADER_SCOPE_LANE_ID,
+};
+
+struct vkd3d_nv_shader_extn
+{
+    uint32_t uav_slot;
+    uint32_t uav_space;
+    enum vkd3d_nv_shader_scope scope;
+};
+
 struct vkd3d_shader_compile_arguments
 {
     enum vkd3d_shader_target target;
@@ -656,8 +670,7 @@ struct vkd3d_shader_compile_arguments
     VkDriverId driver_id;
     uint32_t driver_version;
 
-    uint32_t nv_shader_extn_uav_slot;
-    uint32_t nv_shader_extn_uav_space;
+    struct vkd3d_nv_shader_extn nv_shader_extn;
 
     bool last_pre_rasterization;
 

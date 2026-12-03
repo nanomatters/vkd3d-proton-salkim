@@ -1,6 +1,7 @@
 /*
  * Salkim modifications by Erhan Bilgili on:
- * 2026-09-01, 2026-09-19, 2026-10-03, 2026-10-04, 2026-11-28, 2026-11-29, 2026-11-30, 2026-12-02.
+ * 2026-09-01, 2026-09-19, 2026-10-03, 2026-10-04, 2026-11-28, 2026-11-29, 2026-11-30, 2026-12-02,
+ * 2026-12-03.
  * Modification notice added on 2026-09-28.
  *
  * * Copyright 2021 NVIDIA Corporation
@@ -77,12 +78,13 @@ void vkd3d_nv_shader_cleanup(struct d3d12_device *device)
 
 struct vkd3d_nv_shader_extn d3d12_device_get_nv_shader_extn(struct d3d12_device *device)
 {
-    struct vkd3d_nv_shader_extn result = { UINT32_MAX, 0 };
+    struct vkd3d_nv_shader_extn result = { .uav_slot = UINT32_MAX };
     struct vkd3d_nv_shader_extn_entry *entry;
     unsigned int key;
     int rc;
 
-    if (!device->vendor_hacks.nv_shader.initialized || !device->vendor_hacks.nv_shader.enabled)
+    if (!device->vendor_hacks.nv_shader.initialized || !vkd3d_atomic_uint32_load_explicit(
+            &device->vendor_hacks.nv_shader.enabled, vkd3d_memory_order_acquire))
         return result;
 
     key = vkd3d_get_current_thread_id();
@@ -690,6 +692,15 @@ static HRESULT STDMETHODCALLTYPE d3d12_device_vkd3d_ext_SetAGSUAVSlot(d3d12_devi
     return E_NOTIMPL;
 }
 
+bool d3d12_device_supports_nv_warp_ops(const struct d3d12_device *device, bool votes)
+{
+    return device->vendor_hacks.nv_shader.initialized && device->d3d12_caps.options1.WaveOps &&
+            vkd3d_nv_shader_supports_warp_op(&device->device_info.vulkan_1_1_properties,
+                    device->d3d12_caps.options1.WaveLaneCountMin, device->d3d12_caps.options1.WaveLaneCountMax, votes,
+                    device->d3d12_caps.options5.RaytracingTier != D3D12_RAYTRACING_TIER_NOT_SUPPORTED,
+                    device->d3d12_caps.options7.MeshShaderTier != D3D12_MESH_SHADER_TIER_NOT_SUPPORTED);
+}
+
 static BOOL STDMETHODCALLTYPE d3d12_device_vkd3d_ext_IsNvShaderExtnOpCodeSupported(d3d12_device_vkd3d_ext_iface *iface,
         UINT32 op_code)
 {
@@ -711,11 +722,7 @@ static BOOL STDMETHODCALLTYPE d3d12_device_vkd3d_ext_IsNvShaderExtnOpCodeSupport
         case NV_EXTN_OP_VOTE_ALL:
         case NV_EXTN_OP_VOTE_ANY:
         case NV_EXTN_OP_VOTE_BALLOT:
-            return device->d3d12_caps.options1.WaveOps && vkd3d_nv_shader_supports_warp_op(
-                    &device->device_info.vulkan_1_1_properties, device->d3d12_caps.options1.WaveLaneCountMin,
-                    device->d3d12_caps.options1.WaveLaneCountMax, op_code != NV_EXTN_OP_GET_LANE_ID,
-                    device->d3d12_caps.options5.RaytracingTier != D3D12_RAYTRACING_TIER_NOT_SUPPORTED,
-                    device->d3d12_caps.options7.MeshShaderTier != D3D12_MESH_SHADER_TIER_NOT_SUPPORTED);
+            return d3d12_device_supports_nv_warp_ops(device, op_code != NV_EXTN_OP_GET_LANE_ID);
 
         case NV_EXTN_OP_HIT_OBJECT_TRACE_RAY:
         case NV_EXTN_OP_HIT_OBJECT_MAKE_HIT:
@@ -806,54 +813,51 @@ static BOOL STDMETHODCALLTYPE d3d12_device_vkd3d_ext_IsNvShaderExtnOpCodeSupport
     }
 }
 
-static HRESULT STDMETHODCALLTYPE d3d12_device_vkd3d_ext_SetNvShaderExtnSlotSpace(d3d12_device_vkd3d_ext_iface *iface,
-        UINT32 uav_slot, UINT32 uav_space, BOOL local_thread)
+static HRESULT d3d12_device_set_nv_shader_slot(struct d3d12_device *device,
+        struct vkd3d_nv_shader_extn extn, BOOL local_thread)
 {
-    struct d3d12_device *device = d3d12_device_from_ID3D12DeviceExt(iface);
     unsigned int key = local_thread ? vkd3d_get_current_thread_id() : 0;
-    struct vkd3d_nv_shader_extn extn = { uav_slot, uav_space };
-    struct vkd3d_nv_shader_extn_entry e, *entry;
+    struct vkd3d_nv_shader *shader = &device->vendor_hacks.nv_shader;
+    struct vkd3d_nv_shader_extn_entry e = { .thread_id = key }, *entry;
+    HRESULT hr = E_OUTOFMEMORY;
     int rc;
 
-    TRACE("iface %p, uav_slot %"PRIu32", uav_space %"PRIu32", local_thread %i.\n", iface, uav_slot, uav_space, local_thread);
+    TRACE("device %p, slot %u, space %u, local_thread %i, scope %u.\n",
+            device, extn.uav_slot, extn.uav_space, local_thread, extn.scope);
 
-    if (!device->vendor_hacks.nv_shader.initialized)
+    if (!shader->initialized)
         return E_FAIL;
 
-    device->vendor_hacks.nv_shader.enabled = true;
-
-    if ((rc = pthread_mutex_lock(&device->vendor_hacks.nv_shader.mutex)))
+    if ((rc = pthread_mutex_lock(&shader->mutex)))
     {
         ERR("Failed to lock mutex, rc %d.\n", rc);
         return E_FAIL;
     }
 
-    entry = (void*)hash_map_find(&device->vendor_hacks.nv_shader.map, &key);
-
+    entry = (void *)hash_map_find(&shader->map, &key);
+    if (!entry)
+        entry = (void *)hash_map_insert(&shader->map, &key, &e.entry);
     if (entry)
     {
         entry->extn = extn;
-
-        if ((rc = pthread_mutex_unlock(&device->vendor_hacks.nv_shader.mutex)))
-        {
-            ERR("Failed to unlock mutex, rc %d.\n", rc);
-            return E_FAIL;
-        }
-
-        return S_OK;
+        hr = S_OK;
+        vkd3d_atomic_uint32_store_explicit(&shader->enabled, 1, vkd3d_memory_order_release);
     }
 
-    e.thread_id = key;
-    entry = (void*)hash_map_insert(&device->vendor_hacks.nv_shader.map, &key, &e.entry);
-    entry->extn = extn;
-
-    if ((rc = pthread_mutex_unlock(&device->vendor_hacks.nv_shader.mutex)))
+    if ((rc = pthread_mutex_unlock(&shader->mutex)))
     {
         ERR("Failed to unlock mutex, rc %d.\n", rc);
         return E_FAIL;
     }
 
-    return S_OK;
+    return hr;
+}
+
+static HRESULT STDMETHODCALLTYPE d3d12_device_vkd3d_ext_SetNvShaderExtnSlotSpace(d3d12_device_vkd3d_ext_iface *iface,
+        UINT32 uav_slot, UINT32 uav_space, BOOL local_thread)
+{
+    struct vkd3d_nv_shader_extn extn = {uav_slot, uav_space, VKD3D_NV_SHADER_SCOPE_ALL};
+    return d3d12_device_set_nv_shader_slot(d3d12_device_from_ID3D12DeviceExt(iface), extn, local_thread);
 }
 
 HRESULT d3d12_validate_cluster_inputs(struct d3d12_device *device, const VkClusterAccelerationStructureInputInfoNV *input)
@@ -1771,47 +1775,76 @@ CONST_VTBL struct ID3D12PartitionedTlasDeviceVtbl d3d12_ptlas_device_vtbl =
     d3d12_ptlas_device_GetSizes,
 };
 
-static inline struct d3d12_device *nv_shader_pipeline_device_from_iface(ID3D12NvShaderPipelineDevice *iface)
+static inline struct d3d12_device *nv_shader_pipeline_device_from_iface(ID3D12NvShaderPipelineDevice1 *iface)
 {
     return CONTAINING_RECORD(iface, struct d3d12_device, ID3D12NvShaderPipelineDevice_iface);
 }
 
-static HRESULT STDMETHODCALLTYPE nv_shader_pipeline_device_QueryInterface(ID3D12NvShaderPipelineDevice *iface,
+static HRESULT STDMETHODCALLTYPE nv_shader_pipeline_device_QueryInterface(ID3D12NvShaderPipelineDevice1 *iface,
         REFIID iid, void **object)
 {
     return ID3D12Device15_QueryInterface(&nv_shader_pipeline_device_from_iface(iface)->ID3D12Device_iface, iid, object);
 }
 
-static ULONG STDMETHODCALLTYPE nv_shader_pipeline_device_AddRef(ID3D12NvShaderPipelineDevice *iface)
+static ULONG STDMETHODCALLTYPE nv_shader_pipeline_device_AddRef(ID3D12NvShaderPipelineDevice1 *iface)
 {
     return ID3D12Device15_AddRef(&nv_shader_pipeline_device_from_iface(iface)->ID3D12Device_iface);
 }
 
-static ULONG STDMETHODCALLTYPE nv_shader_pipeline_device_Release(ID3D12NvShaderPipelineDevice *iface)
+static ULONG STDMETHODCALLTYPE nv_shader_pipeline_device_Release(ID3D12NvShaderPipelineDevice1 *iface)
 {
     return ID3D12Device15_Release(&nv_shader_pipeline_device_from_iface(iface)->ID3D12Device_iface);
 }
 
-static HRESULT STDMETHODCALLTYPE nv_shader_pipeline_device_CreateComputePipelineStateWithSlot(
-        ID3D12NvShaderPipelineDevice *iface, const D3D12_COMPUTE_PIPELINE_STATE_DESC *desc,
-        UINT slot, UINT space, ID3D12PipelineState **pipeline_state)
+static HRESULT nv_shader_create_compute_pipeline(struct d3d12_device *device,
+        const D3D12_COMPUTE_PIPELINE_STATE_DESC *desc, struct vkd3d_nv_shader_extn extn,
+        ID3D12PipelineState **pipeline_state)
 {
-    const struct vkd3d_nv_shader_extn extn = {slot, space};
-
     if (!pipeline_state)
         return E_POINTER;
     *pipeline_state = NULL;
     if (!desc)
         return E_INVALIDARG;
 
-    return d3d12_device_create_compute_pipeline_state(nv_shader_pipeline_device_from_iface(iface),
+    return d3d12_device_create_compute_pipeline_state(device,
             desc, &extn, &IID_ID3D12PipelineState, (void **)pipeline_state);
 }
 
-CONST_VTBL struct ID3D12NvShaderPipelineDeviceVtbl d3d12_nv_shader_pipeline_device_vtbl =
+static HRESULT STDMETHODCALLTYPE nv_shader_pipeline_device_CreateComputePipelineStateWithSlot(
+        ID3D12NvShaderPipelineDevice1 *iface, const D3D12_COMPUTE_PIPELINE_STATE_DESC *desc,
+        UINT slot, UINT space, ID3D12PipelineState **pipeline_state)
+{
+    struct vkd3d_nv_shader_extn extn = {slot, space, VKD3D_NV_SHADER_SCOPE_ALL};
+    return nv_shader_create_compute_pipeline(nv_shader_pipeline_device_from_iface(iface), desc, extn, pipeline_state);
+}
+
+static struct vkd3d_nv_shader_extn nv_shader_warp_slot(struct d3d12_device *device, UINT slot, UINT space)
+{
+    return (struct vkd3d_nv_shader_extn){slot, space, d3d12_device_supports_nv_warp_ops(device, true)
+            ? VKD3D_NV_SHADER_SCOPE_WARP : VKD3D_NV_SHADER_SCOPE_LANE_ID};
+}
+
+static HRESULT STDMETHODCALLTYPE nv_shader_pipeline_device_SetWarpShaderSlot(ID3D12NvShaderPipelineDevice1 *iface,
+        UINT slot, UINT space, BOOL local_thread)
+{
+    struct d3d12_device *device = nv_shader_pipeline_device_from_iface(iface);
+    return d3d12_device_set_nv_shader_slot(device, nv_shader_warp_slot(device, slot, space), local_thread);
+}
+
+static HRESULT STDMETHODCALLTYPE nv_shader_pipeline_device_CreateComputePipelineStateWithWarpSlot(
+        ID3D12NvShaderPipelineDevice1 *iface, const D3D12_COMPUTE_PIPELINE_STATE_DESC *desc,
+        UINT slot, UINT space, ID3D12PipelineState **pipeline_state)
+{
+    struct d3d12_device *device = nv_shader_pipeline_device_from_iface(iface);
+    return nv_shader_create_compute_pipeline(device, desc, nv_shader_warp_slot(device, slot, space), pipeline_state);
+}
+
+CONST_VTBL struct ID3D12NvShaderPipelineDevice1Vtbl d3d12_nv_shader_pipeline_device_vtbl =
 {
     nv_shader_pipeline_device_QueryInterface,
     nv_shader_pipeline_device_AddRef,
     nv_shader_pipeline_device_Release,
     nv_shader_pipeline_device_CreateComputePipelineStateWithSlot,
+    nv_shader_pipeline_device_SetWarpShaderSlot,
+    nv_shader_pipeline_device_CreateComputePipelineStateWithWarpSlot,
 };

@@ -2,7 +2,7 @@
  * Salkim modifications by Erhan Bilgili on:
  * 2026-09-01, 2026-09-12, 2026-09-18, 2026-09-19, 2026-09-26,
  * 2026-10-03, 2026-10-10, 2026-11-27, 2026-11-28, 2026-11-29, 2026-11-30,
- * 2026-12-01, 2026-12-02.
+ * 2026-12-01, 2026-12-02, 2026-12-03.
  * Modification notice added on 2026-09-28.
  *
  * Copyright 2016 Józef Kucia for CodeWeavers
@@ -2420,12 +2420,6 @@ struct vkd3d_pipeline_cache_compatibility
     uint64_t state_desc_compat_hash;
     uint64_t root_signature_compat_hash;
     uint64_t dxbc_blob_hashes[VKD3D_MAX_SHADER_STAGES];
-};
-
-struct vkd3d_nv_shader_extn
-{
-    uint32_t uav_slot;
-    uint32_t uav_space;
 };
 
 /* ID3D12PipelineState */
@@ -5961,11 +5955,12 @@ struct vkd3d_nv_shader
     struct hash_map map;
     pthread_mutex_t mutex;
     bool initialized;
-    bool enabled;
+    uint32_t enabled;
 };
 
 uint32_t vkd3d_nv_shader_extn_entry_hash(const void *key);
 bool vkd3d_nv_shader_extn_entry_compare(const void *key, const struct hash_map_entry *entry);
+bool d3d12_device_supports_nv_warp_ops(const struct d3d12_device *device, bool votes);
 int vkd3d_nv_shader_init(struct d3d12_device *device);
 void vkd3d_nv_shader_cleanup(struct d3d12_device *device);
 struct vkd3d_nv_shader_extn d3d12_device_get_nv_shader_extn(struct d3d12_device *device);
@@ -5975,7 +5970,7 @@ struct d3d12_device
     d3d12_device_iface ID3D12Device_iface;
     d3d12_device_vkd3d_ext_iface ID3D12DeviceExt_iface;
     ID3D12PartitionedTlasDevice ID3D12PartitionedTlasDevice_iface;
-    ID3D12NvShaderPipelineDevice ID3D12NvShaderPipelineDevice_iface;
+    ID3D12NvShaderPipelineDevice1 ID3D12NvShaderPipelineDevice_iface;
     d3d12_dxvk_interop_device_iface ID3D12DXVKInteropDevice_iface;
     d3d_low_latency_device_iface ID3DLowLatencyDevice_iface;
     IAmdExtAntiLagApi IAmdExtAntiLagApi_iface;

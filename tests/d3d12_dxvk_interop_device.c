@@ -1,6 +1,6 @@
 
 /*
- * Salkim modifications by Erhan Bilgili on 2026-11-30 and 2026-12-02.
+ * Salkim modifications by Erhan Bilgili on 2026-11-30, 2026-12-02 and 2026-12-03.
  *
  * Copyright 2024 NVIDIA Corporation
  *
@@ -310,9 +310,10 @@ done:
     destroy_test_context(&context);
 }
 
-static void run_nvapi_warp_votes(bool pipeline_slot)
+static void run_nvapi_warp_votes(bool pipeline_slot, bool warp_only)
 {
 #include "shaders/nvapi/headers/warp_votes.h"
+    ID3D12NvShaderPipelineDevice1 *warp_device = NULL;
     D3D12_COMPUTE_PIPELINE_STATE_DESC pipeline_desc;
     D3D12_ROOT_SIGNATURE_DESC root_desc;
     D3D12_ROOT_PARAMETER root_parameter;
@@ -343,6 +344,18 @@ static void run_nvapi_warp_votes(bool pipeline_slot)
         return;
     }
 
+    if (warp_only)
+    {
+        hr = ID3D12Device_QueryInterface(context.device, &IID_ID3D12NvShaderPipelineDevice1, (void **)&warp_device);
+        ok(hr == S_OK, "Failed to get the warp shader slot interface, hr %#x.\n", (int)hr);
+        if (FAILED(hr))
+        {
+            ID3D12DeviceExt4_Release(ext);
+            destroy_test_context(&context);
+            return;
+        }
+    }
+
     memset(&root_parameter, 0, sizeof(root_parameter));
     root_parameter.ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV;
     root_parameter.ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
@@ -354,7 +367,10 @@ static void run_nvapi_warp_votes(bool pipeline_slot)
     memset(&pipeline_desc, 0, sizeof(pipeline_desc));
     pipeline_desc.pRootSignature = context.root_signature;
     pipeline_desc.CS = warp_votes_dxil;
-    if (pipeline_slot)
+    if (pipeline_slot && warp_device)
+        hr = ID3D12NvShaderPipelineDevice1_CreateComputePipelineStateWithWarpSlot(warp_device,
+                &pipeline_desc, 127, 0, &context.pipeline_state);
+    else if (pipeline_slot)
     {
         ID3D12NvShaderPipelineDevice *pipeline_device;
 
@@ -372,12 +388,15 @@ static void run_nvapi_warp_votes(bool pipeline_slot)
     }
     else
     {
-        hr = ID3D12DeviceExt4_SetNvShaderExtnSlotSpace(ext, 127, 0, FALSE);
+        hr = warp_device ? ID3D12NvShaderPipelineDevice1_SetWarpShaderSlot(warp_device, 127, 0, FALSE)
+                : ID3D12DeviceExt4_SetNvShaderExtnSlotSpace(ext, 127, 0, FALSE);
         ok(hr == S_OK, "Failed to set the extension slot, hr %#x.\n", (int)hr);
         hr = ID3D12Device_CreateComputePipelineState(context.device, &pipeline_desc,
                 &IID_ID3D12PipelineState, (void **)&context.pipeline_state);
         ID3D12DeviceExt4_SetNvShaderExtnSlotSpace(ext, UINT32_MAX, 0, FALSE);
     }
+    if (warp_device)
+        ID3D12NvShaderPipelineDevice1_Release(warp_device);
     ok(hr == S_OK, "Failed to create the NVAPI pipeline, hr %#x.\n", (int)hr);
     if (FAILED(hr))
     {
@@ -427,12 +446,14 @@ static void run_nvapi_warp_votes(bool pipeline_slot)
 
 void test_nvapi_warp_votes(void)
 {
-    run_nvapi_warp_votes(false);
+    run_nvapi_warp_votes(false, false);
+    run_nvapi_warp_votes(false, true);
 }
 
 void test_nvapi_compute_pipeline_slot_warp_votes(void)
 {
-    run_nvapi_warp_votes(true);
+    run_nvapi_warp_votes(true, false);
+    run_nvapi_warp_votes(true, true);
 }
 
 void test_nvapi_warp_capabilities(void)

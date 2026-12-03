@@ -15,7 +15,6 @@
 /* Record device-dependent settings while using the production PSO initializer. */
 #undef VKD3D_CONFIG_FLAG_IS_SET
 #define VKD3D_CONFIG_FLAG_IS_SET(flag) false
-struct vkd3d_nv_shader_extn { uint32_t uav_slot, uav_space; };
 struct d3d12_device
 {
     struct { unsigned int shader_extension_count; const enum vkd3d_shader_target_extension *shader_extensions; } vk_info;
@@ -25,6 +24,7 @@ struct d3d12_device
 };
 struct d3d12_pipeline_state
 {
+    struct vkd3d_nv_shader_extn nv_shader_extn;
     struct
     {
         struct
@@ -39,10 +39,6 @@ struct d3d12_pipeline_state
         struct { uint32_t view_mask; } multiview;
     } graphics;
 };
-static struct vkd3d_nv_shader_extn d3d12_device_get_nv_shader_extn(struct d3d12_device *device)
-{
-    return (struct vkd3d_nv_shader_extn) { UINT32_MAX, UINT32_MAX };
-}
 static bool d3d12_device_supports_required_subgroup_size_for_stage(struct d3d12_device *device, VkShaderStageFlagBits stage)
 {
     return false;
@@ -144,13 +140,14 @@ static struct stage_io compile_stage(const D3D12_SHADER_BYTECODE *bytecode, VkSh
     memset(&output, 0, sizeof(output));
     device.d3d12_caps.options1.WaveLaneCountMin = 32;
     device.d3d12_caps.options1.WaveLaneCountMax = 64;
+    state.nv_shader_extn.uav_slot = UINT32_MAX;
     state.graphics.stage_flags = stages;
     if (!standalone)
         d3d12_pipeline_state_init_compile_arguments(&state, &device, stage, &arguments);
     else
     {
         arguments.target = VKD3D_SHADER_TARGET_SPIRV_VULKAN_1_0;
-        arguments.nv_shader_extn_uav_slot = UINT32_MAX;
+        arguments.nv_shader_extn.uav_slot = UINT32_MAX;
         arguments.last_pre_rasterization = true;
     }
     interface_info.stage = stage;
@@ -197,7 +194,7 @@ static void test_dxbc_output(void)
 
     interface_info.stage = VK_SHADER_STAGE_VERTEX_BIT;
     arguments.target = VKD3D_SHADER_TARGET_SPIRV_VULKAN_1_0;
-    arguments.nv_shader_extn_uav_slot = UINT32_MAX;
+    arguments.nv_shader_extn.uav_slot = UINT32_MAX;
     for (i = 0; i < 2; i++)
     {
         arguments.last_pre_rasterization = i == 0;
