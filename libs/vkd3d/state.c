@@ -1,6 +1,6 @@
 /*
  * Salkim modifications by Erhan Bilgili on:
- * 2026-09-08, 2026-09-22, 2026-11-27, 2026-11-30, 2026-12-03.
+ * 2026-09-08, 2026-09-22, 2026-11-27, 2026-11-30, 2026-12-03, 2026-12-05.
  * Modification notice added on 2026-09-28.
  *
  * Copyright 2016 Józef Kucia for CodeWeavers
@@ -8158,7 +8158,8 @@ static HRESULT vkd3d_bindless_state_init_heap(struct vkd3d_bindless_state *bindl
     if (!VKD3D_CONFIG_FLAG_IS_SET(NO_NV_HEAP_CBV_BDA) &&
             !VKD3D_CONFIG_FLAG_IS_SET(SKIP_DRIVER_WORKAROUNDS) &&
             device_info->vulkan_1_2_properties.driverID == VK_DRIVER_ID_NVIDIA_PROPRIETARY &&
-            device_info->properties2.properties.driverVersion >= VKD3D_DRIVER_VERSION_MAKE_NV(620, 70, 6))
+            device_info->properties2.properties.driverVersion >= VKD3D_DRIVER_VERSION_MAKE_NV(620, 70, 6) &&
+            device_info->properties2.properties.driverVersion < VKD3D_DRIVER_VERSION_MAKE_NV(621, 73, 3))
     {
         bindless_state->flags |= VKD3D_HEAP_COMPUTE_ROOT_CBV_BDA;
         INFO("Using device addresses for compute root CBVs to avoid stale NVIDIA constant-buffer reads.\n");
