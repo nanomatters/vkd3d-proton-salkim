@@ -1,6 +1,6 @@
 # Salkim modifications by Erhan Bilgili on:
 # 2026-09-01, 2026-09-29, 2026-10-04, 2026-10-10, 2026-10-14, 2026-10-30,
-# 2026-11-03 and 2026-11-28.
+# 2026-11-03, 2026-11-28 and 2026-12-08.
 
 extension_lookup_source = custom_target('extension-lookup-source',
   input : [ 'test_extension_lookup.py', '../libs/vkd3d/device.c',
@@ -184,7 +184,8 @@ prebuild_test = executable('rtas-prebuild', prebuild_test_source,
 test('rtas-prebuild', prebuild_test, timeout : 10)
 
 nv_shader_opcodes_source = custom_target('nv-shader-opcodes-source',
-  input : [ 'test_nv_shader_opcodes.py', '../libs/vkd3d/device_vkd3d_ext.c', 'd3d12_raytracing.c' ],
+  input : [ 'test_nv_shader_opcodes.py', 'nv_shader_opcode_cases.h', '../libs/vkd3d/device_vkd3d_ext.c',
+            '../libs/vkd3d/device.c', '../libs/vkd3d/vkd3d_private.h', '../include/vkd3d_d3d12.idl' ],
   output : 'nv_shader_opcodes.c',
   command : [ find_program('python3', 'python', native : true), '@INPUT0@', '--generate', '@OUTPUT@' ])
 
