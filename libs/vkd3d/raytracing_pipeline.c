@@ -1928,6 +1928,7 @@ static HRESULT d3d12_state_object_compile_pipeline_variant(struct d3d12_rt_state
     size_t i, j;
     VkResult vr;
     HRESULT hr;
+    int ret;
 
     static const VkDynamicState dynamic_states[] = { VK_DYNAMIC_STATE_RAY_TRACING_PIPELINE_STACK_SIZE_KHR };
 
@@ -2205,14 +2206,14 @@ static HRESULT d3d12_state_object_compile_pipeline_variant(struct d3d12_rt_state
                 object->device->descriptor_qa_global_info,
                 dxil.code, dxil.size);
 
-        if (vkd3d_shader_compile_dxil_export(&dxil, entry->real_entry_point, entry->debug_entry_point,
+        if ((ret = vkd3d_shader_compile_dxil_export(&dxil, entry->real_entry_point, entry->debug_entry_point,
                 &spirv, NULL,
-                &shader_interface_info, &shader_interface_local_info, &compile_args) != VKD3D_OK)
+                &shader_interface_info, &shader_interface_local_info, &compile_args)) < 0)
         {
-            ERR("Failed to convert DXIL export: %s (%s)\n",
-                    entry->real_entry_point, entry->debug_entry_point);
+            ERR("Failed to convert DXIL export: %s (%s), vkd3d result %d.\n",
+                    entry->real_entry_point, entry->debug_entry_point, ret);
             vkd3d_free(local_bindings);
-            return E_OUTOFMEMORY;
+            return hresult_from_vkd3d_result(ret);
         }
 
         if ((spirv.meta.flags & VKD3D_SHADER_META_FLAG_REPLACED) && data->spec_info_buffer)

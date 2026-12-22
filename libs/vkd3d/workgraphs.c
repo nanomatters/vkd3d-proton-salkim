@@ -2179,6 +2179,7 @@ static HRESULT d3d12_wg_state_object_convert_entry_point(
     struct vkd3d_shader_code dxil, spirv;
 
     HRESULT hr;
+    int ret;
 
     memset(&compile_args, 0, sizeof(compile_args));
     compile_args.target_extensions = object->device->vk_info.shader_extensions;
@@ -2298,13 +2299,13 @@ static HRESULT d3d12_wg_state_object_convert_entry_point(
     dxil.code = data->dxil_libraries[entry->identifier]->DXILLibrary.pShaderBytecode;
     dxil.size = data->dxil_libraries[entry->identifier]->DXILLibrary.BytecodeLength;
 
-    if (vkd3d_shader_compile_dxil_export(&dxil, entry->real_entry_point, entry->debug_entry_point,
+    if ((ret = vkd3d_shader_compile_dxil_export(&dxil, entry->real_entry_point, entry->debug_entry_point,
             &spirv, NULL,
-            &shader_interface_info, &shader_interface_local_info, &compile_args) != VKD3D_OK)
+            &shader_interface_info, &shader_interface_local_info, &compile_args)) < 0)
     {
-        ERR("Failed to convert DXIL export: %s (%s)\n",
-                entry->real_entry_point, entry->debug_entry_point);
-        return E_OUTOFMEMORY;
+        ERR("Failed to convert DXIL export: %s (%s), vkd3d result %d.\n",
+                entry->real_entry_point, entry->debug_entry_point, ret);
+        return hresult_from_vkd3d_result(ret);
     }
 
     hr = d3d12_pipeline_state_create_shader_module(object->device, &module->vk_module, &spirv);
