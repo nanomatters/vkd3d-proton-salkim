@@ -177,6 +177,7 @@ struct vkd3d_vulkan_info
     bool KHR_index_type_uint8;
     bool KHR_shader_float_controls2;
     bool KHR_shader_fma;
+    bool KHR_shader_clock;
     bool KHR_dynamic_rendering_local_read;
     bool KHR_shader_untyped_pointers;
     bool KHR_device_fault;
@@ -5556,6 +5557,7 @@ struct vkd3d_physical_device_info
     VkPhysicalDeviceDeviceAddressCommandsFeaturesKHR device_address_commands_features;
     VkPhysicalDeviceShaderFloatControls2FeaturesKHR float_controls2_features;
     VkPhysicalDeviceShaderFmaFeaturesKHR shader_fma_features;
+    VkPhysicalDeviceShaderClockFeaturesKHR shader_clock;
     VkPhysicalDeviceDynamicRenderingLocalReadFeaturesKHR dynamic_rendering_local_read_features;
     VkPhysicalDeviceBufferDeviceAddressAllocationAlignmentFeaturesVALVE buffer_device_address_allocation_alignment_features;
     VkPhysicalDeviceRayTracingInvocationReorderFeaturesEXT invocation_reorder_features;
@@ -6409,6 +6411,11 @@ static inline bool d3d12_device_supports_partitioned_tlas(const struct d3d12_dev
 {
     return device->device_info.ptlas_features.partitionedAccelerationStructure &&
             d3d12_device_supports_ray_tracing_tier_1_0(device);
+}
+
+static inline bool d3d12_device_supports_nv_global_timer(const struct d3d12_device *device)
+{
+    return device->vk_info.KHR_shader_clock && device->device_info.shader_clock.shaderDeviceClock;
 }
 
 static inline bool d3d12_device_supports_clusters(const struct d3d12_device *device)

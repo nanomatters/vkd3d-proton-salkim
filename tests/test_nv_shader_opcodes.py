@@ -60,6 +60,7 @@ def generate(source, test_source):
         braced_block(device, "bool d3d12_device_supports_ray_tracing_tier_1_0("),
         braced_block(private, "static inline bool d3d12_device_supports_ray_queries("),
         braced_block(private, "static inline bool d3d12_device_supports_clusters("),
+        braced_block(private, "static inline bool d3d12_device_supports_nv_global_timer("),
     ))
     if "d3d12_device_supports_nv_warp_ops(" in query:
         pieces.append(braced_block(source, "bool d3d12_device_supports_nv_warp_ops("))
@@ -88,6 +89,7 @@ DEVICE = r"""
 struct d3d12_device
 {
     struct { struct { bool initialized; } nv_shader; } vendor_hacks;
+    struct { bool KHR_shader_clock; } vk_info;
     struct
     {
         struct { bool WaveOps; unsigned int WaveLaneCountMin, WaveLaneCountMax; } options1;
@@ -97,6 +99,7 @@ struct d3d12_device
     struct
     {
         VkPhysicalDeviceVulkan11Properties vulkan_1_1_properties;
+        VkPhysicalDeviceShaderClockFeaturesKHR shader_clock;
         VkPhysicalDeviceAccelerationStructureFeaturesKHR acceleration_structure_features;
         VkPhysicalDeviceRayTracingLinearSweptSpheresFeaturesNV ray_tracing_linear_swept_spheres_features_nv;
         VkPhysicalDeviceRayTracingInvocationReorderFeaturesNV ray_tracing_invocation_reorder_features_nv;
@@ -234,6 +237,23 @@ static void test_warp(bool initialized)
 """
 
 MAIN = r"""
+static void test_global_timer(bool initialized)
+{
+    enum { EXTENSION = 1, DEVICE = 2, SUBGROUP = 4 };
+    struct d3d12_device device = {0};
+    unsigned int flags;
+
+    device.vendor_hacks.nv_shader.initialized = initialized;
+    for (flags = 0; flags <= (EXTENSION | DEVICE | SUBGROUP); ++flags)
+    {
+        device.vk_info.KHR_shader_clock = !!(flags & EXTENSION);
+        device.device_info.shader_clock.shaderDeviceClock = !!(flags & DEVICE);
+        device.device_info.shader_clock.shaderSubgroupClock = !!(flags & SUBGROUP);
+        check_opcode(&device, NV_EXTN_OP_GET_SPECIAL, initialized && (flags & EXTENSION) && (flags & DEVICE),
+                "global timer", flags);
+    }
+}
+
 int main(void)
 {
     static const D3D12_RAYTRACING_TIER tiers[] =
@@ -246,6 +266,7 @@ int main(void)
     for (initialized = 0; initialized < 2; initialized++)
     {
         test_warp(initialized);
+        test_global_timer(initialized);
         for (i = 0; i < ARRAY_SIZE(tiers); i++)
             for (has_as = 0; has_as < 2; has_as++)
                 test_raytracing(initialized, tiers[i], has_as);

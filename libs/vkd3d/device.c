@@ -110,6 +110,7 @@ static const struct vkd3d_optional_extension_info optional_device_extensions[] =
     VK_EXTENSION(KHR_INDEX_TYPE_UINT8, KHR_index_type_uint8),
     VK_EXTENSION(KHR_SHADER_FLOAT_CONTROLS_2, KHR_shader_float_controls2),
     VK_EXTENSION(KHR_SHADER_FMA, KHR_shader_fma),
+    VK_EXTENSION(KHR_SHADER_CLOCK, KHR_shader_clock),
     VK_EXTENSION_COND(KHR_DYNAMIC_RENDERING_LOCAL_READ, KHR_dynamic_rendering_local_read, VKD3D_CONFIG_FLAG_STATIC(REQUIRE_INPUT_ATTACHMENTS)),
     VK_EXTENSION_COND(KHR_DEVICE_FAULT, KHR_device_fault, VKD3D_CONFIG_FLAG_STATIC(FAULT)),
     VK_EXTENSION_COND(KHR_SHADER_ABORT, KHR_shader_abort, VKD3D_CONFIG_FLAG_STATIC(FAULT)),
@@ -1858,6 +1859,12 @@ static void vkd3d_physical_device_info_init(struct vkd3d_physical_device_info *i
         vk_prepend_struct(&info->features2, &info->shader_fma_features);
     }
 
+    if (vulkan_info->KHR_shader_clock)
+    {
+        info->shader_clock.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_CLOCK_FEATURES_KHR;
+        vk_prepend_struct(&info->features2, &info->shader_clock);
+    }
+
     if (vulkan_info->KHR_dynamic_rendering_local_read)
     {
         info->dynamic_rendering_local_read_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_LOCAL_READ_FEATURES_KHR;
@@ -2680,6 +2687,7 @@ static HRESULT vkd3d_init_device_caps(struct d3d12_device *device,
      * for DXVK in order to support D3D11on12: hostQueryReset, vulkanMemoryModel.
      * We need storageBuffer8BitAccess for DStorage fallback. */
     features->shaderTessellationAndGeometryPointSize = VK_FALSE;
+    physical_device_info->shader_clock.shaderSubgroupClock = VK_FALSE;
 
     physical_device_info->vulkan_1_1_features.protectedMemory = VK_FALSE;
     physical_device_info->vulkan_1_1_features.samplerYcbcrConversion = VK_FALSE;
@@ -3892,7 +3900,7 @@ HRESULT STDMETHODCALLTYPE d3d12_device_QueryInterface(d3d12_device_iface *iface,
     }
 
     if (IsEqualGUID(riid, &IID_ID3D12NvShaderDefaultDevice) && device->vendor_hacks.nv_shader.initialized &&
-            d3d12_device_supports_clusters(device))
+            (d3d12_device_supports_nv_global_timer(device) || d3d12_device_supports_clusters(device)))
     {
         ID3D12Device15_AddRef(iface);
         *object = &device->ID3D12NvShaderDefaultDevice_iface;

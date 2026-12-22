@@ -176,6 +176,130 @@ static bool init_raytracing_test_context(struct raytracing_test_context *context
     return true;
 }
 
+void test_nvapi_global_timer(void)
+{
+#include "shaders/nvapi/headers/global_timer.h"
+    VkPhysicalDeviceShaderClockFeaturesKHR clock = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_CLOCK_FEATURES_KHR};
+    D3D12_RAYTRACING_PIPELINE_CONFIG pipeline_config = {1};
+    D3D12_RAYTRACING_SHADER_CONFIG shader_config = {4, 8};
+    D3D12_DXIL_LIBRARY_DESC lib = {global_timer_dxil};
+    D3D12_GLOBAL_ROOT_SIGNATURE global_root;
+    const D3D12_STATE_SUBOBJECT subobjects[] =
+    {
+        {D3D12_STATE_SUBOBJECT_TYPE_GLOBAL_ROOT_SIGNATURE, &global_root},
+        {D3D12_STATE_SUBOBJECT_TYPE_DXIL_LIBRARY, &lib},
+        {D3D12_STATE_SUBOBJECT_TYPE_RAYTRACING_SHADER_CONFIG, &shader_config},
+        {D3D12_STATE_SUBOBJECT_TYPE_RAYTRACING_PIPELINE_CONFIG, &pipeline_config},
+    };
+    D3D12_STATE_OBJECT_DESC desc = {D3D12_STATE_OBJECT_TYPE_RAYTRACING_PIPELINE, ARRAY_SIZE(subobjects), subobjects};
+    D3D12_ROOT_PARAMETER param = {D3D12_ROOT_PARAMETER_TYPE_UAV};
+    D3D12_ROOT_SIGNATURE_DESC root_desc = {1, &param};
+    ID3D12StateObjectProperties *properties;
+    struct raytracing_test_context context;
+    struct test_context *c = &context.context;
+    ID3D12NvShaderDefaultDevice *scoped = NULL;
+    D3D12_DISPATCH_RAYS_DESC rays = {0};
+    struct resource_readback readback;
+    ID3D12Resource *table, *output;
+    ID3D12StateObject *state = NULL;
+    uint64_t previous = 0, tick;
+    ID3D12DeviceExt4 *ext;
+    const void *identifier;
+    unsigned int i;
+    bool supported;
+    HRESULT hr;
+
+    if (!init_raytracing_test_context(&context, D3D12_RAYTRACING_TIER_1_0))
+        return;
+
+    if (FAILED(ID3D12Device_QueryInterface(c->device, &IID_ID3D12DeviceExt4, (void **)&ext)))
+    {
+        skip("NVAPI shader extensions are unavailable.\n");
+        destroy_raytracing_test_context(&context);
+        return;
+    }
+
+    supported = ID3D12DeviceExt4_IsNvShaderExtnOpCodeSupported(ext, NV_EXTN_OP_GET_SPECIAL);
+    if (get_driver_vk_features(c->device, &clock))
+        ok(supported == (clock.shaderDeviceClock &&
+                is_vk_device_extension_supported(c->device, VK_KHR_SHADER_CLOCK_EXTENSION_NAME)),
+                "Unexpected device clock support %u.\n", supported);
+
+    hr = ID3D12Device_QueryInterface(c->device, &IID_ID3D12NvShaderDefaultDevice, (void **)&scoped);
+    ok(!supported || hr == S_OK, "Missing default shader slot, hr %#x.\n", (int)hr);
+    if (FAILED(hr) && supported)
+        goto done;
+    if (scoped)
+    {
+        ok(!!ID3D12NvShaderDefaultDevice_IsShaderOpCodeSupported(scoped, NV_EXTN_OP_GET_SPECIAL) == supported,
+                "Unexpected default slot timer support.\n");
+        ok(!ID3D12NvShaderDefaultDevice_IsShaderOpCodeSupported(scoped, NV_EXTN_OP_SHFL),
+                "Default shader slot advertised shuffle operations.\n");
+    }
+
+    hr = create_root_signature(c->device, &root_desc, &c->root_signature);
+    ok(hr == S_OK, "Failed to create root signature, hr %#x.\n", (int)hr);
+    if (FAILED(hr))
+        goto done;
+    global_root.pGlobalRootSignature = c->root_signature;
+
+    hr = scoped ? ID3D12NvShaderDefaultDevice_SetShaderSlot(scoped, 127, 0, TRUE)
+            : ID3D12DeviceExt4_SetNvShaderExtnSlotSpace(ext, 127, 0, TRUE);
+    ok(hr == S_OK, "Failed to set the NVAPI slot, hr %#x.\n", (int)hr);
+    if (FAILED(hr))
+        goto done;
+    hr = ID3D12Device5_CreateStateObject(context.device5, &desc, &IID_ID3D12StateObject, (void **)&state);
+    ID3D12DeviceExt4_SetNvShaderExtnSlotSpace(ext, UINT32_MAX, 0, TRUE);
+    ok(hr == (supported ? S_OK : E_INVALIDARG), "Unexpected timer pipeline status %#x.\n", (int)hr);
+    if (FAILED(hr) || !supported)
+        goto done;
+
+    hr = ID3D12StateObject_QueryInterface(state, &IID_ID3D12StateObjectProperties, (void **)&properties);
+    ok(hr == S_OK, "Failed to query state properties, hr %#x.\n", (int)hr);
+    if (FAILED(hr))
+        goto done;
+    identifier = ID3D12StateObjectProperties_GetShaderIdentifier(properties, u"OcclusionRGS");
+    ok(!!identifier, "Missing shader identifier.\n");
+    table = identifier ? create_upload_buffer(c->device, D3D12_SHADER_IDENTIFIER_SIZE_IN_BYTES, identifier) : NULL;
+    ID3D12StateObjectProperties_Release(properties);
+    ok(!!table, "Failed to create shader table.\n");
+    if (!table)
+        goto done;
+
+    rays.RayGenerationShaderRecord.StartAddress = ID3D12Resource_GetGPUVirtualAddress(table);
+    rays.RayGenerationShaderRecord.SizeInBytes = D3D12_SHADER_IDENTIFIER_SIZE_IN_BYTES;
+    rays.Width = rays.Height = rays.Depth = 1;
+
+    for (i = 0; i < 2; ++i)
+    {
+        if (i)
+            reset_command_list(c->list, c->allocator);
+        output = create_default_buffer(c->device, 12, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+                D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        ID3D12GraphicsCommandList4_SetPipelineState1(context.list4, state);
+        ID3D12GraphicsCommandList_SetComputeRootSignature(c->list, c->root_signature);
+        ID3D12GraphicsCommandList_SetComputeRootUnorderedAccessView(c->list, 0, ID3D12Resource_GetGPUVirtualAddress(output));
+        ID3D12GraphicsCommandList4_DispatchRays(context.list4, &rays);
+        transition_resource_state(c->list, output, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
+        get_buffer_readback_with_command_list(output, DXGI_FORMAT_R32_UINT, &readback, c->queue, c->list);
+        tick = get_readback_uint64(&readback, 0, 0);
+        ok(get_readback_uint(&readback, 2, 0, 0) == 0x1234abcd, "No marker from ray dispatch %u.\n", i);
+        ok(!i || tick != previous, "Device clock did not advance between dispatches.\n");
+        previous = tick;
+        release_resource_readback(&readback);
+        ID3D12Resource_Release(output);
+    }
+    ID3D12Resource_Release(table);
+
+done:
+    if (state)
+        ID3D12StateObject_Release(state);
+    if (scoped)
+        ID3D12NvShaderDefaultDevice_Release(scoped);
+    ID3D12DeviceExt4_Release(ext);
+    destroy_raytracing_test_context(&context);
+}
+
 static D3D12_SHADER_BYTECODE get_rayquery_shader(void)
 {
 #include "shaders/rt/headers/rayquery.h"

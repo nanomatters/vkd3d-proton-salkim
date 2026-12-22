@@ -718,6 +718,9 @@ static BOOL STDMETHODCALLTYPE d3d12_device_vkd3d_ext_IsNvShaderExtnOpCodeSupport
 
     switch (op_code)
     {
+        case NV_EXTN_OP_GET_SPECIAL:
+            return d3d12_device_supports_nv_global_timer(device);
+
         case NV_EXTN_OP_GET_LANE_ID:
         case NV_EXTN_OP_VOTE_ALL:
         case NV_EXTN_OP_VOTE_ANY:
@@ -852,11 +855,25 @@ static HRESULT d3d12_device_set_nv_shader_slot(struct d3d12_device *device,
     return hr;
 }
 
+static struct vkd3d_nv_shader_extn nv_shader_full_slot(struct d3d12_device *device, UINT slot, UINT space)
+{
+    struct vkd3d_nv_shader_extn extn = {slot, space, VKD3D_NV_SHADER_SCOPE_ALL};
+
+    /* The global timer requires device-scope OpReadClockKHR even with all extensions requested. */
+    if (!d3d12_device_supports_nv_global_timer(device))
+    {
+        extn.scope = VKD3D_NV_SHADER_SCOPE_OPCODE_MASK;
+        memset(extn.opcode_mask, 0xff, sizeof(extn.opcode_mask));
+        extn.opcode_mask[NV_EXTN_OP_GET_SPECIAL / 32] &= ~(1u << (NV_EXTN_OP_GET_SPECIAL % 32));
+    }
+    return extn;
+}
+
 static HRESULT STDMETHODCALLTYPE d3d12_device_vkd3d_ext_SetNvShaderExtnSlotSpace(d3d12_device_vkd3d_ext_iface *iface,
         UINT32 uav_slot, UINT32 uav_space, BOOL local_thread)
 {
-    struct vkd3d_nv_shader_extn extn = {uav_slot, uav_space, VKD3D_NV_SHADER_SCOPE_ALL};
-    return d3d12_device_set_nv_shader_slot(d3d12_device_from_ID3D12DeviceExt(iface), extn, local_thread);
+    struct d3d12_device *device = d3d12_device_from_ID3D12DeviceExt(iface);
+    return d3d12_device_set_nv_shader_slot(device, nv_shader_full_slot(device, uav_slot, uav_space), local_thread);
 }
 
 HRESULT d3d12_validate_cluster_inputs(struct d3d12_device *device, const VkClusterAccelerationStructureInputInfoNV *input)
@@ -1813,8 +1830,8 @@ static HRESULT STDMETHODCALLTYPE nv_shader_pipeline_device_CreateComputePipeline
         ID3D12NvShaderPipelineDevice1 *iface, const D3D12_COMPUTE_PIPELINE_STATE_DESC *desc,
         UINT slot, UINT space, ID3D12PipelineState **pipeline_state)
 {
-    struct vkd3d_nv_shader_extn extn = {slot, space, VKD3D_NV_SHADER_SCOPE_ALL};
-    return nv_shader_create_compute_pipeline(nv_shader_pipeline_device_from_iface(iface), desc, extn, pipeline_state);
+    struct d3d12_device *device = nv_shader_pipeline_device_from_iface(iface);
+    return nv_shader_create_compute_pipeline(device, desc, nv_shader_full_slot(device, slot, space), pipeline_state);
 }
 
 static struct vkd3d_nv_shader_extn nv_shader_warp_slot(struct d3d12_device *device, UINT slot, UINT space)
@@ -1872,6 +1889,7 @@ static ULONG STDMETHODCALLTYPE nv_shader_default_device_Release(ID3D12NvShaderDe
 static const uint8_t nv_default_shader_opcodes[] =
 {
     NV_EXTN_OP_GET_LANE_ID, NV_EXTN_OP_VOTE_ALL, NV_EXTN_OP_VOTE_ANY, NV_EXTN_OP_VOTE_BALLOT,
+    NV_EXTN_OP_GET_SPECIAL,
     NV_EXTN_OP_RT_GET_CLUSTER_ID, NV_EXTN_OP_RT_GET_CANDIDATE_CLUSTER_ID, NV_EXTN_OP_RT_GET_COMMITTED_CLUSTER_ID,
 };
 

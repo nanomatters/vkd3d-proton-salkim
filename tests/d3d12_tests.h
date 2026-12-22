@@ -411,6 +411,7 @@ decl_test(test_raytracing_opacity_micro_map);
 decl_test(test_raytracing_opacity_micro_map_ray_query);
 decl_test(test_raytracing_huge_dispatch);
 decl_test(test_raytracing_lss_shader_opcode_support);
+decl_test(test_nvapi_global_timer);
 decl_test(test_fence_wait_robustness);
 decl_test(test_fence_wait_robustness_shared);
 decl_test(test_fence_wait_multiple);
