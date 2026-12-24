@@ -142,6 +142,71 @@ void test_draw_indexed_instanced(void)
     destroy_test_context(&context);
 }
 
+void test_index_buffer_binding_ranges(void)
+{
+    static const float white[] = {1.0f, 1.0f, 1.0f, 1.0f};
+    static const uint32_t indices[] = {0, 1, 2, 0x00010000, 2, 0, 0, 0};
+    static const struct
+    {
+        DXGI_FORMAT format;
+        unsigned int offset, size, expected;
+    }
+    tests[] =
+    {
+        {DXGI_FORMAT_R32_UINT,  0, 12, 0xff00ff00},
+        {DXGI_FORMAT_R32_UINT,  0, 12, 0xff00ff00},
+        {DXGI_FORMAT_R16_UINT,  0, 12, 0xffffffff}, /* Same range, now a degenerate triangle. */
+        {DXGI_FORMAT_R16_UINT, 12, 12, 0xff00ff00},
+        {DXGI_FORMAT_R16_UINT, 12,  6, 0xff00ff00},
+        {DXGI_FORMAT_R16_UINT,  2,  6, 0xffffffff},
+        {DXGI_FORMAT_R32_UINT,  0, 12, 0xff00ff00},
+        {DXGI_FORMAT_R32_UINT, 20, 12, 0xffffffff},
+    };
+    struct test_context_desc desc;
+    struct resource_readback rb;
+    struct test_context context;
+    D3D12_INDEX_BUFFER_VIEW view;
+    ID3D12Resource *ib;
+    unsigned int i;
+
+    memset(&desc, 0, sizeof(desc));
+    desc.rt_width = ARRAY_SIZE(tests);
+    desc.rt_height = 1;
+    if (!init_test_context(&context, &desc))
+        return;
+
+    ib = create_upload_buffer(context.device, sizeof(indices), indices);
+    ID3D12GraphicsCommandList_ClearRenderTargetView(context.list, context.rtv, white, 0, NULL);
+    ID3D12GraphicsCommandList_OMSetRenderTargets(context.list, 1, &context.rtv, false, NULL);
+    ID3D12GraphicsCommandList_SetGraphicsRootSignature(context.list, context.root_signature);
+    ID3D12GraphicsCommandList_SetPipelineState(context.list, context.pipeline_state);
+    ID3D12GraphicsCommandList_IASetPrimitiveTopology(context.list, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    ID3D12GraphicsCommandList_RSSetViewports(context.list, 1, &context.viewport);
+    for (i = 0; i < ARRAY_SIZE(tests); ++i)
+    {
+        D3D12_RECT rect = {i, 0, i + 1, 1};
+        view.BufferLocation = ID3D12Resource_GetGPUVirtualAddress(ib) + tests[i].offset;
+        view.SizeInBytes = tests[i].size;
+        view.Format = tests[i].format;
+        ID3D12GraphicsCommandList_RSSetScissorRects(context.list, 1, &rect);
+        ID3D12GraphicsCommandList_IASetIndexBuffer(context.list, &view);
+        ID3D12GraphicsCommandList_IASetIndexBuffer(context.list, &view);
+        ID3D12GraphicsCommandList_DrawIndexedInstanced(context.list, 3, 1, 0, 0, 0);
+    }
+
+    transition_resource_state(context.list, context.render_target,
+            D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_SOURCE);
+    get_texture_readback_with_command_list(context.render_target, 0, &rb, context.queue, context.list);
+    for (i = 0; i < ARRAY_SIZE(tests); ++i)
+    {
+        unsigned int color = get_readback_uint(&rb, i, 0, 0);
+        ok(color == tests[i].expected, "Draw %u got %#x, expected %#x.\n", i, color, tests[i].expected);
+    }
+    release_resource_readback(&rb);
+    ID3D12Resource_Release(ib);
+    destroy_test_context(&context);
+}
+
 void test_draw_no_descriptor_bindings(void)
 {
     static const float white[] = {1.0f, 1.0f, 1.0f, 1.0f};

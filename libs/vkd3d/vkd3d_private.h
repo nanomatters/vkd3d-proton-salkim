@@ -2940,8 +2940,8 @@ struct vkd3d_dynamic_state
     float min_depth_bounds;
     float max_depth_bounds;
 
-    struct vkd3d_va_range last_vertex_range;
-    uint64_t vertex_removal_count;
+    struct vkd3d_va_range last_vertex_range, last_index_range;
+    uint64_t ia_removal_count;
     VkBuffer vertex_buffers[D3D12_IA_VERTEX_INPUT_RESOURCE_SLOT_COUNT];
     /* Absolute addresses for slots in address_vbos, buffer offsets otherwise. */
     VkDeviceSize vertex_offsets[D3D12_IA_VERTEX_INPUT_RESOURCE_SLOT_COUNT];
@@ -3441,11 +3441,13 @@ struct vkd3d_query_ranges
 struct vkd3d_index_buffer
 {
     VkBuffer buffer;
+    /* Absolute address when by_address is set. */
     VkDeviceSize offset;
     VkDeviceSize size;
     DXGI_FORMAT dxgi_format;
     VkIndexType vk_type;
     bool is_dirty;
+    bool by_address;
 };
 
 struct vkd3d_dgc_batch_draw
@@ -5991,7 +5993,7 @@ struct d3d12_device
     uint32_t api_version;
     VkPhysicalDevice vk_physical_device;
     struct vkd3d_vk_device_procs vk_procs;
-    bool use_vertex_addresses;
+    VkAddressCommandFlagsKHR ia_address_flags;
 
     pthread_mutex_t mutex;
     pthread_mutex_t global_submission_mutex;

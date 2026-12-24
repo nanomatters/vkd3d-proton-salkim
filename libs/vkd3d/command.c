@@ -7200,6 +7200,7 @@ static void d3d12_command_list_reset_api_state(struct d3d12_command_list *list,
     memset(&list->predication, 0, sizeof(list->predication));
 
     list->index_buffer.buffer = VK_NULL_HANDLE;
+    list->index_buffer.by_address = false;
     list->index_buffer.is_dirty = true;
 
     list->current_pipeline = VK_NULL_HANDLE;
@@ -8489,9 +8490,7 @@ static void d3d12_command_list_bind_vertex_addresses(struct d3d12_command_list *
         bindings[i].addressRange.address = state->vertex_offsets[slot];
         bindings[i].addressRange.size = state->vertex_sizes[slot];
         bindings[i].addressRange.stride = state->vertex_strides[slot];
-        /* Aliased and reserved resources need not have identical usage or be fully bound. */
-        bindings[i].addressFlags = VK_ADDRESS_COMMAND_UNKNOWN_STORAGE_BUFFER_USAGE_BIT_KHR |
-                VK_ADDRESS_COMMAND_UNKNOWN_TRANSFORM_FEEDBACK_BUFFER_USAGE_BIT_KHR;
+        bindings[i].addressFlags = list->device->ia_address_flags;
     }
 
     VK_CALL(vkCmdBindVertexBuffers3KHR(list->cmd.vk_command_buffer, range.offset, range.count, bindings));
@@ -9313,7 +9312,18 @@ static bool d3d12_command_list_update_index_buffer(struct d3d12_command_list *li
 
     if (list->index_buffer.is_dirty)
     {
-        if (list->index_buffer.buffer)
+        if (list->index_buffer.by_address)
+        {
+            VkBindIndexBuffer3InfoKHR info;
+            info.sType = VK_STRUCTURE_TYPE_BIND_INDEX_BUFFER_3_INFO_KHR;
+            info.pNext = NULL;
+            info.addressRange.address = list->index_buffer.offset;
+            info.addressRange.size = list->index_buffer.size;
+            info.addressFlags = list->device->ia_address_flags;
+            info.indexType = list->index_buffer.vk_type;
+            VK_CALL(vkCmdBindIndexBuffer3KHR(list->cmd.vk_command_buffer, &info));
+        }
+        else if (list->index_buffer.buffer)
         {
             VK_CALL(vkCmdBindIndexBuffer2KHR(list->cmd.vk_command_buffer, list->index_buffer.buffer,
                     list->index_buffer.offset, list->index_buffer.size, list->index_buffer.vk_type));
@@ -15291,20 +15301,60 @@ static void STDMETHODCALLTYPE d3d12_command_list_SetGraphicsRootUnorderedAccessV
             root_parameter_index, address);
 }
 
+static inline struct vkd3d_va_range *d3d12_command_list_get_ia_range(struct d3d12_command_list *list,
+        struct vkd3d_va_range *range)
+{
+    struct vkd3d_dynamic_state *state = &list->dynamic_state;
+    uint64_t count;
+
+    if (!list->device->ia_address_flags)
+        return NULL;
+
+    count = vkd3d_atomic_uint64_load_explicit(&list->device->memory_allocator.va_map.removal_count,
+            vkd3d_memory_order_acquire);
+    if (state->ia_removal_count != count)
+    {
+        state->ia_removal_count = count;
+        state->last_vertex_range.size = 0;
+        state->last_index_range.size = 0;
+    }
+
+    return range;
+}
+
+/* Keep the resource for the handle path. Only cache the address range, never the resource pointer. */
+static inline bool d3d12_command_list_use_ia_address(struct d3d12_command_list *list, struct vkd3d_va_range *range,
+        VkDeviceAddress va, VkDeviceSize size, const struct vkd3d_unique_resource **resource)
+{
+    if (range && size <= range->size && va - range->base <= range->size - size)
+        return true;
+
+    *resource = vkd3d_va_map_deref(&list->device->memory_allocator.va_map, va);
+    if (!range || !*resource || size > (*resource)->size - (va - (*resource)->va))
+        return false;
+
+    range->base = (*resource)->va;
+    range->size = (*resource)->size;
+    return true;
+}
+
 static void STDMETHODCALLTYPE d3d12_command_list_IASetIndexBuffer(d3d12_command_list_iface *iface,
         const D3D12_INDEX_BUFFER_VIEW *view)
 {
     struct d3d12_command_list *list = impl_from_ID3D12GraphicsCommandList(iface);
     const struct vkd3d_unique_resource *resource = NULL;
+    struct vkd3d_va_range *range;
+    unsigned int mask, size;
     enum VkIndexType index_type;
 
     TRACE("iface %p, view %p.\n", iface, view);
 
     list->index_buffer.is_dirty = true;
+    list->index_buffer.by_address = false;
+    list->index_buffer.buffer = VK_NULL_HANDLE;
 
     if (!view || view->SizeInBytes == 0)
     {
-        list->index_buffer.buffer = VK_NULL_HANDLE;
         VKD3D_BREADCRUMB_AUX32(0);
         VKD3D_BREADCRUMB_COMMAND_STATE(IBO);
         return;
@@ -15327,23 +15377,30 @@ static void STDMETHODCALLTYPE d3d12_command_list_IASetIndexBuffer(d3d12_command_
 
     list->index_buffer.dxgi_format = view->Format;
     list->index_buffer.vk_type = index_type;
-    if (view->BufferLocation != 0)
+    mask = index_type == VK_INDEX_TYPE_UINT32 ? 3u : 1u;
+    size = view->SizeInBytes & ~mask;
+    if (view->BufferLocation && !(view->BufferLocation & mask) && size)
     {
-        resource = vkd3d_va_map_deref(&list->device->memory_allocator.va_map, view->BufferLocation);
-        if (resource)
+        range = d3d12_command_list_get_ia_range(list, &list->dynamic_state.last_index_range);
+        if (d3d12_command_list_use_ia_address(list, range, view->BufferLocation, size, &resource))
         {
-            list->index_buffer.buffer = resource->vk_buffer;
-            list->index_buffer.offset = view->BufferLocation - resource->va;
-            list->index_buffer.size = view->SizeInBytes;
+            list->index_buffer.by_address = true;
+            list->index_buffer.offset = view->BufferLocation;
+            list->index_buffer.size = size;
+        }
+        else if (resource)
+        {
+            VkDeviceSize offset = view->BufferLocation - resource->va;
+            list->index_buffer.size = min(size, resource->size - offset) & ~mask;
+            if (list->index_buffer.size)
+            {
+                list->index_buffer.buffer = resource->vk_buffer;
+                list->index_buffer.offset = offset;
+            }
         }
         else
-        {
             WARN("Invalid VA lookup.\n");
-            list->index_buffer.buffer = VK_NULL_HANDLE;
-        }
     }
-    else
-        list->index_buffer.buffer = VK_NULL_HANDLE;
 
     VKD3D_BREADCRUMB_AUX32(index_type == VK_INDEX_TYPE_UINT32 ? 32 : 16);
     VKD3D_BREADCRUMB_AUX64(view->BufferLocation);
@@ -15352,39 +15409,14 @@ static void STDMETHODCALLTYPE d3d12_command_list_IASetIndexBuffer(d3d12_command_
     VKD3D_BREADCRUMB_COMMAND_STATE(IBO);
 }
 
-/* Keep the resource for the handle path. Only cache the address range, never the resource pointer. */
-static inline bool d3d12_command_list_use_vertex_address(struct d3d12_command_list *list,
-        const D3D12_VERTEX_BUFFER_VIEW *view, const struct vkd3d_unique_resource **resource)
-{
-    struct vkd3d_va_range *range = &list->dynamic_state.last_vertex_range;
-    VkDeviceAddress va = view->BufferLocation;
-    VkDeviceSize size = view->SizeInBytes;
-    bool by_address;
-
-    /* KHR requires stride <= size, including any alignment fixup at draw time. */
-    by_address = list->device->use_vertex_addresses &&
-            (list->device->device_info.vertex_address_binding_features.vertexAddressBindingUnrestricted ||
-            align64(view->StrideInBytes, 4) <= size);
-
-    if (by_address && size <= range->size && va - range->base <= range->size - size)
-        return true;
-
-    *resource = vkd3d_va_map_deref(&list->device->memory_allocator.va_map, va);
-    if (!by_address || !*resource || size > (*resource)->size - (va - (*resource)->va))
-        return false;
-
-    range->base = (*resource)->va;
-    range->size = (*resource)->size;
-    return true;
-}
-
 static void STDMETHODCALLTYPE d3d12_command_list_IASetVertexBuffers(d3d12_command_list_iface *iface,
         UINT start_slot, UINT view_count, const D3D12_VERTEX_BUFFER_VIEW *views)
 {
     struct d3d12_command_list *list = impl_from_ID3D12GraphicsCommandList(iface);
-    struct vkd3d_va_map *va_map = &list->device->memory_allocator.va_map;
     struct vkd3d_dynamic_state *dyn_state = &list->dynamic_state;
+    struct vkd3d_va_range *range;
     uint32_t vbo_invalidate_mask, address_vbos = 0;
+    bool unrestricted;
     bool invalidate = false;
     unsigned int i;
 
@@ -15401,15 +15433,8 @@ static void STDMETHODCALLTYPE d3d12_command_list_IASetVertexBuffers(d3d12_comman
     if (!views || !view_count)
         return;
 
-    if (list->device->use_vertex_addresses)
-    {
-        uint64_t count = vkd3d_atomic_uint64_load_explicit(&va_map->removal_count, vkd3d_memory_order_acquire);
-        if (dyn_state->vertex_removal_count != count)
-        {
-            dyn_state->vertex_removal_count = count;
-            dyn_state->last_vertex_range.size = 0;
-        }
-    }
+    range = d3d12_command_list_get_ia_range(list, &dyn_state->last_vertex_range);
+    unrestricted = list->device->device_info.vertex_address_binding_features.vertexAddressBindingUnrestricted;
 
     for (i = 0; i < view_count; ++i)
     {
@@ -15419,7 +15444,9 @@ static void STDMETHODCALLTYPE d3d12_command_list_IASetVertexBuffers(d3d12_comman
         VkDeviceSize size = views[i].SizeInBytes;
         uint32_t stride = views[i].StrideInBytes;
 
-        if (va && size && d3d12_command_list_use_vertex_address(list, &views[i], &resource))
+        /* KHR requires stride <= size, including any alignment fixup at draw time. */
+        if (va && size && d3d12_command_list_use_ia_address(list,
+                unrestricted || align64(stride, 4) <= size ? range : NULL, va, size, &resource))
         {
             address_vbos |= 1u << slot;
             dyn_state->vertex_offsets[slot] = va;
@@ -18488,6 +18515,7 @@ static void d3d12_command_list_clear_signature_state(
             case D3D12_INDIRECT_ARGUMENT_TYPE_INDEX_BUFFER_VIEW:
                 /* Null IBO */
                 list->index_buffer.buffer = VK_NULL_HANDLE;
+                list->index_buffer.by_address = false;
                 list->index_buffer.is_dirty = true;
                 break;
 

@@ -218,7 +218,7 @@ void vkd3d_va_map_remove(struct vkd3d_va_map *va_map, const struct vkd3d_unique_
         pthread_mutex_unlock(&va_map->mutex);
     }
 
-    /* Invalidate cached vertex buffer ranges before the VA can be reused. */
+    /* Invalidate cached input buffer ranges before the VA can be reused. */
     vkd3d_atomic_uint64_increment(&va_map->removal_count, vkd3d_memory_order_release);
 }
 

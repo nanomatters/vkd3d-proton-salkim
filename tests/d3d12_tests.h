@@ -83,6 +83,7 @@ decl_test(test_clear_unordered_access_view_image);
 decl_test(test_set_render_targets);
 decl_test(test_draw_instanced);
 decl_test(test_draw_indexed_instanced);
+decl_test(test_index_buffer_binding_ranges);
 decl_test(test_draw_no_descriptor_bindings);
 decl_test(test_multiple_render_targets);
 decl_test(test_unknown_rtv_format);

@@ -3468,8 +3468,15 @@ static HRESULT vkd3d_create_vk_device(struct d3d12_device *device,
     }
 
     device->vk_device = vk_device;
-    device->use_vertex_addresses = device->device_info.device_address_commands_features.deviceAddressCommands &&
-            device->vk_procs.vkCmdBindVertexBuffers3KHR && !VKD3D_CONFIG_FLAG_IS_SET(BREADCRUMBS);
+    if (device->device_info.device_address_commands_features.deviceAddressCommands &&
+            device->vk_procs.vkCmdBindVertexBuffers3KHR && device->vk_procs.vkCmdBindIndexBuffer3KHR &&
+            !VKD3D_CONFIG_FLAG_IS_SET(BREADCRUMBS))
+    {
+        /* Aliased and reserved resources need not have identical usage or be fully bound. */
+        device->ia_address_flags = VK_ADDRESS_COMMAND_UNKNOWN_STORAGE_BUFFER_USAGE_BIT_KHR;
+        if (device->vk_info.EXT_transform_feedback)
+            device->ia_address_flags |= VK_ADDRESS_COMMAND_UNKNOWN_TRANSFORM_FEEDBACK_BUFFER_USAGE_BIT_KHR;
+    }
 
     if (FAILED(hr = d3d12_device_create_vkd3d_queues(device, &device_queue_info)))
     {
