@@ -194,6 +194,7 @@ struct vkd3d_vulkan_info
     bool EXT_shader_stencil_export;
     bool EXT_transform_feedback;
     bool EXT_vertex_attribute_divisor;
+    bool EXT_vertex_address_binding_unrestricted;
     bool EXT_extended_dynamic_state2;
     bool EXT_extended_dynamic_state3;
     bool EXT_external_memory_host;
@@ -414,6 +415,7 @@ struct vkd3d_descriptor_heap_mapping
 struct vkd3d_va_map
 {
     struct vkd3d_va_tree va_tree;
+    DECLSPEC_ALIGN(8) uint64_t removal_count;
 
     pthread_mutex_t mutex;
 
@@ -2906,6 +2908,7 @@ struct vkd3d_dynamic_state
     uint32_t active_flags; /* vkd3d_dynamic_state_flags */
     uint32_t dirty_flags; /* vkd3d_dynamic_state_flags */
     uint32_t dirty_vbos;
+    uint32_t address_vbos;
 
     uint32_t viewport_count;
     uint32_t scissor_count;
@@ -2937,7 +2940,10 @@ struct vkd3d_dynamic_state
     float min_depth_bounds;
     float max_depth_bounds;
 
+    struct vkd3d_va_range last_vertex_range;
+    uint64_t vertex_removal_count;
     VkBuffer vertex_buffers[D3D12_IA_VERTEX_INPUT_RESOURCE_SLOT_COUNT];
+    /* Absolute addresses for slots in address_vbos, buffer offsets otherwise. */
     VkDeviceSize vertex_offsets[D3D12_IA_VERTEX_INPUT_RESOURCE_SLOT_COUNT];
     VkDeviceSize vertex_sizes[D3D12_IA_VERTEX_INPUT_RESOURCE_SLOT_COUNT];
     VkDeviceSize vertex_strides[D3D12_IA_VERTEX_INPUT_RESOURCE_SLOT_COUNT];
@@ -5555,6 +5561,7 @@ struct vkd3d_physical_device_info
     VkPhysicalDeviceRayTracingLinearSweptSpheresFeaturesNV ray_tracing_linear_swept_spheres_features_nv;
     VkPhysicalDeviceDescriptorHeapFeaturesEXT descriptor_heap_features;
     VkPhysicalDeviceDeviceAddressCommandsFeaturesKHR device_address_commands_features;
+    VkPhysicalDeviceVertexAddressBindingUnrestrictedFeaturesEXT vertex_address_binding_features;
     VkPhysicalDeviceShaderFloatControls2FeaturesKHR float_controls2_features;
     VkPhysicalDeviceShaderFmaFeaturesKHR shader_fma_features;
     VkPhysicalDeviceShaderClockFeaturesKHR shader_clock;
@@ -5984,6 +5991,7 @@ struct d3d12_device
     uint32_t api_version;
     VkPhysicalDevice vk_physical_device;
     struct vkd3d_vk_device_procs vk_procs;
+    bool use_vertex_addresses;
 
     pthread_mutex_t mutex;
     pthread_mutex_t global_submission_mutex;

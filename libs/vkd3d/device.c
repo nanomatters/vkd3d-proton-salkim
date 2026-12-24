@@ -126,6 +126,7 @@ static const struct vkd3d_optional_extension_info optional_device_extensions[] =
     VK_EXTENSION(EXT_SHADER_STENCIL_EXPORT, EXT_shader_stencil_export),
     VK_EXTENSION(EXT_TRANSFORM_FEEDBACK, EXT_transform_feedback),
     VK_EXTENSION(EXT_VERTEX_ATTRIBUTE_DIVISOR, EXT_vertex_attribute_divisor),
+    VK_EXTENSION(EXT_VERTEX_ADDRESS_BINDING_UNRESTRICTED, EXT_vertex_address_binding_unrestricted),
     VK_EXTENSION(EXT_EXTENDED_DYNAMIC_STATE_2, EXT_extended_dynamic_state2),
     VK_EXTENSION(EXT_EXTENDED_DYNAMIC_STATE_3, EXT_extended_dynamic_state3),
     VK_EXTENSION(EXT_EXTERNAL_MEMORY_HOST, EXT_external_memory_host),
@@ -1745,6 +1746,13 @@ static void vkd3d_physical_device_info_init(struct vkd3d_physical_device_info *i
         vk_prepend_struct(&info->features2, &info->device_address_commands_features);
     }
 
+    if (vulkan_info->EXT_vertex_address_binding_unrestricted)
+    {
+        info->vertex_address_binding_features.sType =
+                VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VERTEX_ADDRESS_BINDING_UNRESTRICTED_FEATURES_EXT;
+        vk_prepend_struct(&info->features2, &info->vertex_address_binding_features);
+    }
+
     if (vulkan_info->KHR_opacity_micromap)
     {
         info->opacity_micromap_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_OPACITY_MICROMAP_FEATURES_KHR;
@@ -2405,6 +2413,12 @@ static HRESULT vkd3d_init_device_extensions(struct d3d12_device *device,
 
     if (get_spec_version(vk_extensions, count, VK_EXT_VERTEX_ATTRIBUTE_DIVISOR_EXTENSION_NAME) < 3)
         vulkan_info->EXT_vertex_attribute_divisor = false;
+
+    if (!vulkan_info->KHR_device_address_commands)
+        vulkan_info->EXT_vertex_address_binding_unrestricted = false;
+
+    if (!vulkan_info->KHR_device_address_commands || !vulkan_info->KHR_acceleration_structure)
+        vulkan_info->KHR_opacity_micromap = false;
 
     if (!vulkan_info->KHR_ray_tracing_pipeline || !vulkan_info->KHR_acceleration_structure ||
             !vulkan_info->KHR_deferred_host_operations)
@@ -3454,6 +3468,8 @@ static HRESULT vkd3d_create_vk_device(struct d3d12_device *device,
     }
 
     device->vk_device = vk_device;
+    device->use_vertex_addresses = device->device_info.device_address_commands_features.deviceAddressCommands &&
+            device->vk_procs.vkCmdBindVertexBuffers3KHR && !VKD3D_CONFIG_FLAG_IS_SET(BREADCRUMBS);
 
     if (FAILED(hr = d3d12_device_create_vkd3d_queues(device, &device_queue_info)))
     {

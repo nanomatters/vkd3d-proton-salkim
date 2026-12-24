@@ -8472,6 +8472,31 @@ static bool d3d12_command_list_update_raygen_state(struct d3d12_command_list *li
     return true;
 }
 
+static void d3d12_command_list_bind_vertex_addresses(struct d3d12_command_list *list,
+        struct vkd3d_bitmask_range range)
+{
+    const struct vkd3d_vk_device_procs *vk_procs = &list->device->vk_procs;
+    const struct vkd3d_dynamic_state *state = &list->dynamic_state;
+    VkBindVertexBuffer3InfoKHR bindings[D3D12_IA_VERTEX_INPUT_RESOURCE_SLOT_COUNT];
+    unsigned int i, slot;
+
+    for (i = 0; i < range.count; i++)
+    {
+        slot = range.offset + i;
+        bindings[i].sType = VK_STRUCTURE_TYPE_BIND_VERTEX_BUFFER_3_INFO_KHR;
+        bindings[i].pNext = NULL;
+        bindings[i].setStride = VK_TRUE;
+        bindings[i].addressRange.address = state->vertex_offsets[slot];
+        bindings[i].addressRange.size = state->vertex_sizes[slot];
+        bindings[i].addressRange.stride = state->vertex_strides[slot];
+        /* Aliased and reserved resources need not have identical usage or be fully bound. */
+        bindings[i].addressFlags = VK_ADDRESS_COMMAND_UNKNOWN_STORAGE_BUFFER_USAGE_BIT_KHR |
+                VK_ADDRESS_COMMAND_UNKNOWN_TRANSFORM_FEEDBACK_BUFFER_USAGE_BIT_KHR;
+    }
+
+    VK_CALL(vkCmdBindVertexBuffers3KHR(list->cmd.vk_command_buffer, range.offset, range.count, bindings));
+}
+
 static void d3d12_command_list_update_dynamic_state(struct d3d12_command_list *list)
 {
     const struct vkd3d_vk_device_procs *vk_procs = &list->device->vk_procs;
@@ -8482,7 +8507,7 @@ static void d3d12_command_list_update_dynamic_state(struct d3d12_command_list *l
     const uint32_t *stride_align_masks;
     struct vkd3d_bitmask_range range;
     uint32_t num_bound_viewports;
-    uint32_t update_vbos;
+    uint32_t update_vbos, address_vbos;
     unsigned int i;
 
     /* Make sure we only update states that are dynamic in the pipeline */
@@ -8625,11 +8650,14 @@ static void d3d12_command_list_update_dynamic_state(struct d3d12_command_list *l
     {
         update_vbos = dyn_state->dirty_vbos & list->state->graphics.vertex_buffer_mask;
         dyn_state->dirty_vbos &= ~update_vbos;
+        address_vbos = update_vbos & dyn_state->address_vbos;
+        update_vbos &= ~address_vbos;
         stride_align_masks = list->state->graphics.vertex_buffer_stride_align_mask;
 
-        while (update_vbos)
+        while (address_vbos || update_vbos)
         {
-            range = vkd3d_bitmask_iter32_range(&update_vbos);
+            bool by_address = address_vbos != 0;
+            range = vkd3d_bitmask_iter32_range(by_address ? &address_vbos : &update_vbos);
 
             for (i = 0; i < range.count; i++)
             {
@@ -8657,12 +8685,15 @@ static void d3d12_command_list_update_dynamic_state(struct d3d12_command_list *l
                 }
             }
 
-            VK_CALL(vkCmdBindVertexBuffers2(list->cmd.vk_command_buffer,
-                    range.offset, range.count,
-                    dyn_state->vertex_buffers + range.offset,
-                    dyn_state->vertex_offsets + range.offset,
-                    dyn_state->vertex_sizes + range.offset,
-                    dyn_state->vertex_strides + range.offset));
+            if (by_address)
+                d3d12_command_list_bind_vertex_addresses(list, range);
+            else
+                VK_CALL(vkCmdBindVertexBuffers2(list->cmd.vk_command_buffer,
+                        range.offset, range.count,
+                        dyn_state->vertex_buffers + range.offset,
+                        dyn_state->vertex_offsets + range.offset,
+                        dyn_state->vertex_sizes + range.offset,
+                        dyn_state->vertex_strides + range.offset));
         }
     }
 
@@ -15321,13 +15352,39 @@ static void STDMETHODCALLTYPE d3d12_command_list_IASetIndexBuffer(d3d12_command_
     VKD3D_BREADCRUMB_COMMAND_STATE(IBO);
 }
 
+/* Keep the resource for the handle path. Only cache the address range, never the resource pointer. */
+static inline bool d3d12_command_list_use_vertex_address(struct d3d12_command_list *list,
+        const D3D12_VERTEX_BUFFER_VIEW *view, const struct vkd3d_unique_resource **resource)
+{
+    struct vkd3d_va_range *range = &list->dynamic_state.last_vertex_range;
+    VkDeviceAddress va = view->BufferLocation;
+    VkDeviceSize size = view->SizeInBytes;
+    bool by_address;
+
+    /* KHR requires stride <= size, including any alignment fixup at draw time. */
+    by_address = list->device->use_vertex_addresses &&
+            (list->device->device_info.vertex_address_binding_features.vertexAddressBindingUnrestricted ||
+            align64(view->StrideInBytes, 4) <= size);
+
+    if (by_address && size <= range->size && va - range->base <= range->size - size)
+        return true;
+
+    *resource = vkd3d_va_map_deref(&list->device->memory_allocator.va_map, va);
+    if (!by_address || !*resource || size > (*resource)->size - (va - (*resource)->va))
+        return false;
+
+    range->base = (*resource)->va;
+    range->size = (*resource)->size;
+    return true;
+}
+
 static void STDMETHODCALLTYPE d3d12_command_list_IASetVertexBuffers(d3d12_command_list_iface *iface,
         UINT start_slot, UINT view_count, const D3D12_VERTEX_BUFFER_VIEW *views)
 {
     struct d3d12_command_list *list = impl_from_ID3D12GraphicsCommandList(iface);
+    struct vkd3d_va_map *va_map = &list->device->memory_allocator.va_map;
     struct vkd3d_dynamic_state *dyn_state = &list->dynamic_state;
-    const struct vkd3d_unique_resource *resource = NULL;
-    uint32_t vbo_invalidate_mask;
+    uint32_t vbo_invalidate_mask, address_vbos = 0;
     bool invalidate = false;
     unsigned int i;
 
@@ -15344,57 +15401,65 @@ static void STDMETHODCALLTYPE d3d12_command_list_IASetVertexBuffers(d3d12_comman
     if (!views || !view_count)
         return;
 
+    if (list->device->use_vertex_addresses)
+    {
+        uint64_t count = vkd3d_atomic_uint64_load_explicit(&va_map->removal_count, vkd3d_memory_order_acquire);
+        if (dyn_state->vertex_removal_count != count)
+        {
+            dyn_state->vertex_removal_count = count;
+            dyn_state->last_vertex_range.size = 0;
+        }
+    }
+
     for (i = 0; i < view_count; ++i)
     {
-        bool invalid_va = false;
-        VkBuffer buffer;
-        VkDeviceSize offset;
-        VkDeviceSize size;
-        uint32_t stride;
+        const struct vkd3d_unique_resource *resource = NULL;
+        unsigned int slot = start_slot + i;
+        VkDeviceAddress va = views[i].BufferLocation;
+        VkDeviceSize size = views[i].SizeInBytes;
+        uint32_t stride = views[i].StrideInBytes;
 
-        if (views[i].BufferLocation)
+        if (va && size && d3d12_command_list_use_vertex_address(list, &views[i], &resource))
         {
-            if ((resource = vkd3d_va_map_deref(&list->device->memory_allocator.va_map, views[i].BufferLocation)))
+            address_vbos |= 1u << slot;
+            dyn_state->vertex_offsets[slot] = va;
+        }
+        else
+        {
+            if (resource)
             {
-                buffer = resource->vk_buffer;
-                offset = views[i].BufferLocation - resource->va;
-                stride = views[i].StrideInBytes;
-                size = views[i].SizeInBytes;
+                VkDeviceSize offset = va - resource->va;
+                dyn_state->vertex_buffers[slot] = resource->vk_buffer;
+                dyn_state->vertex_offsets[slot] = offset;
+                size = min(size, resource->size - offset);
             }
             else
             {
-                invalid_va = true;
-                FIXME("Attempting to bind a VBO VA that does not exist, binding NULL VA ...\n");
+                if (va && size)
+                    FIXME("Attempting to bind a VBO VA that does not exist, binding NULL VA ...\n");
+                dyn_state->vertex_buffers[slot] = VK_NULL_HANDLE;
+                dyn_state->vertex_offsets[slot] = 0;
+                stride = VKD3D_NULL_BUFFER_SIZE;
+                size = 0;
             }
-        }
-        else
-            invalid_va = true;
 
-        if (invalid_va)
-        {
-            buffer = VK_NULL_HANDLE;
-            offset = 0;
-            size = 0;
-            stride = VKD3D_NULL_BUFFER_SIZE;
+            VKD3D_BREADCRUMB_AUX32(slot);
+            VKD3D_BREADCRUMB_AUX64(views[i].BufferLocation);
+            VKD3D_BREADCRUMB_AUX32(views[i].StrideInBytes);
+            VKD3D_BREADCRUMB_AUX64(views[i].SizeInBytes);
+            VKD3D_BREADCRUMB_COOKIE(resource ? resource->cookie.index : 0);
+            VKD3D_BREADCRUMB_COMMAND_STATE(VBO);
         }
 
-        VKD3D_BREADCRUMB_AUX32(start_slot + i);
-        VKD3D_BREADCRUMB_AUX64(views[i].BufferLocation);
-        VKD3D_BREADCRUMB_AUX32(views[i].StrideInBytes);
-        VKD3D_BREADCRUMB_AUX64(views[i].SizeInBytes);
-        VKD3D_BREADCRUMB_COOKIE(resource ? resource->cookie.index : 0);
-        VKD3D_BREADCRUMB_COMMAND_STATE(VBO);
-
-        invalidate |= dyn_state->vertex_strides[start_slot + i] != stride;
-        dyn_state->vertex_strides[start_slot + i] = stride;
-        dyn_state->vertex_buffers[start_slot + i] = buffer;
-        dyn_state->vertex_offsets[start_slot + i] = offset;
-        dyn_state->vertex_sizes[start_slot + i] = size;
+        invalidate |= dyn_state->vertex_strides[slot] != stride;
+        dyn_state->vertex_strides[slot] = stride;
+        dyn_state->vertex_sizes[slot] = size;
     }
 
     dyn_state->dirty_flags |= VKD3D_DYNAMIC_STATE_VERTEX_BUFFER_STRIDE;
 
     vbo_invalidate_mask = (~0u >> (32 - view_count)) << start_slot;
+    dyn_state->address_vbos = (dyn_state->address_vbos & ~vbo_invalidate_mask) | address_vbos;
     dyn_state->dirty_vbos |= vbo_invalidate_mask;
 
     if (invalidate)
@@ -18430,6 +18495,7 @@ static void d3d12_command_list_clear_signature_state(
             {
                 /* Null VBO */
                 uint32_t slot = arg->VertexBuffer.Slot;
+                list->dynamic_state.address_vbos &= ~(1u << slot);
                 list->dynamic_state.vertex_buffers[slot] = VK_NULL_HANDLE;
                 list->dynamic_state.vertex_strides[slot] = 0;
                 list->dynamic_state.vertex_offsets[slot] = 0;
