@@ -1,7 +1,7 @@
 /*
  * Salkim modifications by Erhan Bilgili on:
  * 2026-09-22, 2026-09-26, 2026-10-03, 2026-10-14, 2026-11-27,
- * 2026-11-29, 2026-12-03.
+ * 2026-11-29, 2026-12-03, 2026-12-24.
  * Modification notice added on 2026-09-28.
  *
  * Copyright 2020 Hans-Kristian Arntzen for Valve Corporation
@@ -1845,7 +1845,19 @@ end:
     return ret;
 }
 
+void vkd3d_shader_free_dxil_library(struct vkd3d_shader_dxil_library *library)
+{
+    if (!library->blob)
+        return;
+
+    dxil_spv_resume_thread_allocator_context(library->allocator);
+    dxil_spv_parsed_blob_free(library->blob);
+    dxil_spv_end_thread_allocator_context();
+    memset(library, 0, sizeof(*library));
+}
+
 int vkd3d_shader_compile_dxil_export(const struct vkd3d_shader_code *dxil,
+        struct vkd3d_shader_dxil_library *library,
         const char *export, const char *demangled_export,
         struct vkd3d_shader_code *spirv, struct vkd3d_shader_code_debug *spirv_debug,
         const struct vkd3d_shader_interface_info *shader_interface_info,
@@ -1872,7 +1884,9 @@ int vkd3d_shader_compile_dxil_export(const struct vkd3d_shader_code *dxil,
     dxil_spv_set_thread_log_callback(vkd3d_dxil_log_callback, NULL);
 
     memset(&spirv->meta, 0, sizeof(spirv->meta));
-    hash = vkd3d_shader_hash(dxil);
+    if (library && (library->code != dxil->code || library->size != dxil->size))
+        vkd3d_shader_free_dxil_library(library);
+    hash = library && library->blob ? library->hash : vkd3d_shader_hash(dxil);
     spirv->meta.hash = hash;
 
     /* For user provided (not mangled) export names, just inherit that name. */
@@ -1898,14 +1912,26 @@ int vkd3d_shader_compile_dxil_export(const struct vkd3d_shader_code *dxil,
     if (quirks & VKD3D_SHADER_QUIRK_DISABLE_OPTIMIZATIONS)
         spirv->meta.flags |= VKD3D_SHADER_META_FLAG_DISABLE_OPTIMIZATIONS;
 
-    dxil_spv_begin_thread_allocator_context();
-
     vkd3d_shader_dump_shader(hash, dxil, "lib.dxil");
 
-    if (dxil_spv_parse_dxil_blob(dxil->code, dxil->size, &blob) != DXIL_SPV_SUCCESS)
+    dxil_spv_begin_thread_allocator_context();
+    if (library && library->blob)
+        blob = library->blob;
+    else if (dxil_spv_parse_dxil_blob(dxil->code, dxil->size, &blob) != DXIL_SPV_SUCCESS)
     {
         ret = VKD3D_ERROR_INVALID_SHADER;
         goto end;
+    }
+    else if (library)
+    {
+        /* Only the parsed module is shared. Keep propagate_precise disabled
+         * since it modifies the module. Each converter needs its own scratch. */
+        library->code = dxil->code;
+        library->size = dxil->size;
+        library->hash = hash;
+        library->blob = blob;
+        library->allocator = dxil_spv_suspend_thread_allocator_context();
+        dxil_spv_begin_thread_allocator_context();
     }
 
     if (dxil_spv_create_converter(blob, &converter) != DXIL_SPV_SUCCESS)
@@ -2139,7 +2165,8 @@ int vkd3d_shader_compile_dxil_export(const struct vkd3d_shader_code *dxil,
 
 end:
     dxil_spv_converter_free(converter);
-    dxil_spv_parsed_blob_free(blob);
+    if (!library || !library->blob)
+        dxil_spv_parsed_blob_free(blob);
     dxil_spv_end_thread_allocator_context();
     return ret;
 }

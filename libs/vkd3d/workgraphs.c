@@ -1,5 +1,5 @@
 /*
- * Salkim modifications by Erhan Bilgili on 2026-11-28, 2026-12-03.
+ * Salkim modifications by Erhan Bilgili on 2026-11-28, 2026-12-03, 2026-12-24.
  *
  * Copyright 2024 Hans-Kristian Arntzen for Valve Corporation
  *
@@ -2299,8 +2299,8 @@ static HRESULT d3d12_wg_state_object_convert_entry_point(
     dxil.code = data->dxil_libraries[entry->identifier]->DXILLibrary.pShaderBytecode;
     dxil.size = data->dxil_libraries[entry->identifier]->DXILLibrary.BytecodeLength;
 
-    if ((ret = vkd3d_shader_compile_dxil_export(&dxil, entry->real_entry_point, entry->debug_entry_point,
-            &spirv, NULL,
+    if ((ret = vkd3d_shader_compile_dxil_export(&dxil, NULL,
+            entry->real_entry_point, entry->debug_entry_point, &spirv, NULL,
             &shader_interface_info, &shader_interface_local_info, &compile_args)) < 0)
     {
         ERR("Failed to convert DXIL export: %s (%s), vkd3d result %d.\n",

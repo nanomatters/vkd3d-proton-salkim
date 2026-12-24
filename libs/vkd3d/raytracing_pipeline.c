@@ -1,5 +1,5 @@
 /*
- * Salkim modifications by Erhan Bilgili on 2026-11-28, 2026-11-29, 2026-12-03.
+ * Salkim modifications by Erhan Bilgili on 2026-11-28, 2026-11-29, 2026-12-03, 2026-12-24.
  *
  * Copyright 2021 Hans-Kristian Arntzen for Valve Corporation
  *
@@ -425,6 +425,8 @@ struct d3d12_state_object_collection
 struct d3d12_rt_state_object_pipeline_data
 {
     uint32_t nvapi_options;
+    struct vkd3d_shader_dxil_library parsed_library;
+
     /* Map 1:1 with VkShaderModule. */
     struct vkd3d_shader_library_entry_point *entry_points;
     size_t entry_points_size;
@@ -486,6 +488,8 @@ static void d3d12_state_object_pipeline_data_cleanup_modules(struct d3d12_rt_sta
         struct d3d12_device *device)
 {
     unsigned int i;
+
+    vkd3d_shader_free_dxil_library(&data->parsed_library);
     for (i = 0; i < data->stages_count; i++)
     {
         const struct vkd3d_vk_device_procs *vk_procs = &device->vk_procs;
@@ -2197,8 +2201,6 @@ static HRESULT d3d12_state_object_compile_pipeline_variant(struct d3d12_rt_state
         memset(&dxil, 0, sizeof(dxil));
         memset(&spirv, 0, sizeof(spirv));
 
-        /* TODO: If we're exporting multiple entry points from one DXIL library,
-         * we can amortize the parsing cost. */
         dxil.code = data->dxil_libraries[entry->identifier]->DXILLibrary.pShaderBytecode;
         dxil.size = data->dxil_libraries[entry->identifier]->DXILLibrary.BytecodeLength;
 
@@ -2206,8 +2208,9 @@ static HRESULT d3d12_state_object_compile_pipeline_variant(struct d3d12_rt_state
                 object->device->descriptor_qa_global_info,
                 dxil.code, dxil.size);
 
-        if ((ret = vkd3d_shader_compile_dxil_export(&dxil, entry->real_entry_point, entry->debug_entry_point,
-                &spirv, NULL,
+        if ((ret = vkd3d_shader_compile_dxil_export(&dxil,
+                data->entry_points_count > 1 ? &data->parsed_library : NULL,
+                entry->real_entry_point, entry->debug_entry_point, &spirv, NULL,
                 &shader_interface_info, &shader_interface_local_info, &compile_args)) < 0)
         {
             ERR("Failed to convert DXIL export: %s (%s), vkd3d result %d.\n",
@@ -2253,6 +2256,8 @@ static HRESULT d3d12_state_object_compile_pipeline_variant(struct d3d12_rt_state
 
         data->stages_count++;
     }
+
+    vkd3d_shader_free_dxil_library(&data->parsed_library);
 
     for (i = 0; i < data->hit_groups_count; i++)
     {

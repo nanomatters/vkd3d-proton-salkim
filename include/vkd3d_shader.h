@@ -1,6 +1,6 @@
 /*
  * Salkim modifications by Erhan Bilgili on:
- * 2026-09-26, 2026-10-03, 2026-11-27, 2026-11-28, 2026-11-29, 2026-11-30, 2026-12-03.
+ * 2026-09-26, 2026-10-03, 2026-11-27, 2026-11-28, 2026-11-29, 2026-11-30, 2026-12-03, 2026-12-24.
  * Modification notice added on 2026-09-28.
  *
  * Copyright 2017-2019 Józef Kucia for CodeWeavers
@@ -1256,10 +1256,23 @@ void vkd3d_shader_dxil_free_library_subobjects(struct vkd3d_shader_library_subob
 int vkd3d_shader_dxil_find_global_root_signature_subobject(const void *dxbc, size_t size,
         struct vkd3d_shader_code *code);
 
+/* Single-entry cache for immutable bytecode during RT pipeline compilation. */
+struct vkd3d_shader_dxil_library
+{
+    const void *code;
+    size_t size;
+    vkd3d_shader_hash_t hash;
+    struct dxil_spv_parsed_blob_s *blob;
+    struct dxil_spv_allocator_context_s *allocator;
+};
+
+void vkd3d_shader_free_dxil_library(struct vkd3d_shader_dxil_library *library);
+
 /* export may be a mangled or demangled name.
  * If RTPSO requests the demangled name, it will likely be demangled, otherwise we forward the mangled name directly.
  * demangled_export is always a demangled name, for debug purposes. Can be NULL. */
 int vkd3d_shader_compile_dxil_export(const struct vkd3d_shader_code *dxil,
+        struct vkd3d_shader_dxil_library *library,
         const char *export, const char *demangled_export,
         struct vkd3d_shader_code *spirv,
         struct vkd3d_shader_code_debug *spirv_debug,
