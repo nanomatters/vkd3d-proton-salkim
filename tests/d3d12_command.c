@@ -5309,6 +5309,64 @@ void test_discard_resource(void)
     destroy_test_context(&context);
 }
 
+void test_repeated_root_cbv(void)
+{
+    static const float colors[2][D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT / sizeof(float)] =
+    {
+        {1.0f, 0.0f, 0.0f, 1.0f},
+        {0.0f, 1.0f, 0.0f, 1.0f},
+    };
+    static const unsigned int indices[] = {0, 0, 1, 1, 0, 1};
+    struct test_context_desc desc;
+    struct resource_readback rb;
+    struct test_context context;
+    ID3D12Resource *cb;
+    unsigned int i;
+
+#include "shaders/render_target/headers/ps_color.h"
+
+    memset(&desc, 0, sizeof(desc));
+    desc.no_root_signature = true;
+    desc.rt_width = ARRAY_SIZE(indices);
+    desc.rt_height = 1;
+    if (!init_test_context(&context, &desc))
+        return;
+
+    context.root_signature = create_cb_root_signature(context.device, 0,
+            D3D12_SHADER_VISIBILITY_PIXEL, D3D12_ROOT_SIGNATURE_FLAG_NONE);
+    context.pipeline_state = create_pipeline_state(context.device, context.root_signature,
+            context.render_target_desc.Format, NULL, &ps_color_dxbc, NULL);
+    cb = create_upload_buffer(context.device, sizeof(colors), colors);
+    ID3D12GraphicsCommandList_OMSetRenderTargets(context.list, 1, &context.rtv, false, NULL);
+    ID3D12GraphicsCommandList_SetGraphicsRootSignature(context.list, context.root_signature);
+    ID3D12GraphicsCommandList_SetPipelineState(context.list, context.pipeline_state);
+    ID3D12GraphicsCommandList_IASetPrimitiveTopology(context.list, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    ID3D12GraphicsCommandList_RSSetViewports(context.list, 1, &context.viewport);
+    for (i = 0; i < ARRAY_SIZE(indices); ++i)
+    {
+        D3D12_GPU_VIRTUAL_ADDRESS va = ID3D12Resource_GetGPUVirtualAddress(cb) + indices[i] * sizeof(*colors);
+        D3D12_RECT rect = {i, 0, i + 1, 1};
+
+        ID3D12GraphicsCommandList_RSSetScissorRects(context.list, 1, &rect);
+        ID3D12GraphicsCommandList_SetGraphicsRootConstantBufferView(context.list, 0, va);
+        ID3D12GraphicsCommandList_SetGraphicsRootConstantBufferView(context.list, 0, va);
+        ID3D12GraphicsCommandList_DrawInstanced(context.list, 3, 1, 0, 0);
+    }
+
+    transition_resource_state(context.list, context.render_target,
+            D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_SOURCE);
+    get_texture_readback_with_command_list(context.render_target, 0, &rb, context.queue, context.list);
+    for (i = 0; i < ARRAY_SIZE(indices); ++i)
+    {
+        unsigned int expected = indices[i] ? 0xff00ff00 : 0xff0000ff;
+        unsigned int color = get_readback_uint(&rb, i, 0, 0);
+        ok(color == expected, "Draw %u got %#x, expected %#x.\n", i, color, expected);
+    }
+    release_resource_readback(&rb);
+    ID3D12Resource_Release(cb);
+    destroy_test_context(&context);
+}
+
 void test_root_parameter_preservation(void)
 {
     D3D12_ROOT_SIGNATURE_DESC root_signature_desc;

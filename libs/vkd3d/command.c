@@ -15134,7 +15134,6 @@ static void d3d12_command_list_set_push_descriptor_info(struct d3d12_command_lis
     struct vkd3d_root_descriptor_info *descriptor;
     const struct vkd3d_unique_resource *resource;
     VkBufferView vk_buffer_view;
-    VkDeviceSize max_range;
     bool ssbo;
 
     ssbo = d3d12_device_use_ssbo_root_descriptors(list->device);
@@ -15143,36 +15142,27 @@ static void d3d12_command_list_set_push_descriptor_info(struct d3d12_command_lis
 
     if (ssbo || root_parameter->parameter_type == D3D12_ROOT_PARAMETER_TYPE_CBV)
     {
-        descriptor->vk_descriptor_type = root_parameter->parameter_type == D3D12_ROOT_PARAMETER_TYPE_CBV
+        VkDescriptorBufferInfo info = {VK_NULL_HANDLE, 0, VK_WHOLE_SIZE};
+        VkDescriptorType type = root_parameter->parameter_type == D3D12_ROOT_PARAMETER_TYPE_CBV
                 ? VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER : VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
 
-        if (gpu_address)
+        if (gpu_address && (resource = vkd3d_va_map_deref(&list->device->memory_allocator.va_map, gpu_address)))
         {
-            max_range = descriptor->vk_descriptor_type == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER
+            VkDeviceSize max_range = type == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER
                     ? vk_info->device_limits.maxUniformBufferRange
                     : vk_info->device_limits.maxStorageBufferRange;
 
-            resource = vkd3d_va_map_deref(&list->device->memory_allocator.va_map, gpu_address);
+            info.buffer = resource->vk_buffer;
+            info.offset = gpu_address - resource->va;
+            info.range = min(resource->size - info.offset, max_range);
+        }
 
-            if (resource)
-            {
-                descriptor->info.buffer.buffer = resource->vk_buffer;
-                descriptor->info.buffer.offset = gpu_address - resource->va;
-                descriptor->info.buffer.range = min(resource->size - descriptor->info.buffer.offset, max_range);
-            }
-            else
-            {
-                descriptor->info.buffer.buffer = VK_NULL_HANDLE;
-                descriptor->info.buffer.offset = 0;
-                descriptor->info.buffer.range = VK_WHOLE_SIZE;
-            }
-        }
-        else
-        {
-            descriptor->info.buffer.buffer = VK_NULL_HANDLE;
-            descriptor->info.buffer.offset = 0;
-            descriptor->info.buffer.range = VK_WHOLE_SIZE;
-        }
+        if (descriptor->vk_descriptor_type == type && descriptor->info.buffer.buffer == info.buffer &&
+                descriptor->info.buffer.offset == info.offset && descriptor->info.buffer.range == info.range)
+            return;
+
+        descriptor->vk_descriptor_type = type;
+        descriptor->info.buffer = info;
     }
     else
     {
@@ -15199,27 +15189,29 @@ static void d3d12_command_list_set_push_descriptor_info(struct d3d12_command_lis
         else
             descriptor->info.buffer_view = VK_NULL_HANDLE;
     }
-}
 
-static void d3d12_command_list_set_root_descriptor_va(struct d3d12_command_list *list,
-        struct vkd3d_root_descriptor_info *descriptor, D3D12_GPU_VIRTUAL_ADDRESS gpu_address)
-{
-    descriptor->vk_descriptor_type = VK_DESCRIPTOR_TYPE_MAX_ENUM;
-    descriptor->info.va = gpu_address;
+    bindings->root_descriptor_dirty_mask |= 1ull << index;
 }
 
 static void d3d12_command_list_set_root_descriptor(struct d3d12_command_list *list,
         struct vkd3d_pipeline_bindings *bindings, unsigned int index, D3D12_GPU_VIRTUAL_ADDRESS gpu_address)
 {
     struct vkd3d_root_descriptor_info *descriptor = &bindings->root_descriptors[index];
+    uint64_t mask = 1ull << index;
 
-    if (bindings->root_signature->root_descriptor_raw_va_mask & (1ull << index))
-        d3d12_command_list_set_root_descriptor_va(list, descriptor, gpu_address);
+    if (bindings->root_signature->root_descriptor_raw_va_mask & mask)
+    {
+        if (descriptor->vk_descriptor_type != VK_DESCRIPTOR_TYPE_MAX_ENUM || descriptor->info.va != gpu_address)
+        {
+            descriptor->vk_descriptor_type = VK_DESCRIPTOR_TYPE_MAX_ENUM;
+            descriptor->info.va = gpu_address;
+            bindings->root_descriptor_dirty_mask |= mask;
+        }
+    }
     else
         d3d12_command_list_set_push_descriptor_info(list, bindings, index, gpu_address);
 
-    bindings->root_descriptor_dirty_mask |= 1ull << index;
-    bindings->root_descriptor_active_mask |= 1ull << index;
+    bindings->root_descriptor_active_mask |= mask;
 
     VKD3D_BREADCRUMB_AUX32(index);
     VKD3D_BREADCRUMB_AUX64(gpu_address);
