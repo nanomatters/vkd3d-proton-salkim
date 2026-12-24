@@ -1267,6 +1267,89 @@ void test_null_vbv(void)
     destroy_test_context(&context);
 }
 
+void test_vbv_binding_ranges(void)
+{
+    static const D3D12_INPUT_ELEMENT_DESC elements[] =
+    {
+        {"SV_POSITION", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 30, 0, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
+        {"COLOR", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 31, 0, D3D12_INPUT_CLASSIFICATION_PER_INSTANCE_DATA, 1},
+    };
+    static const struct vec4 data[] =
+    {
+        {-1.0f, -1.0f, 0.0f, 1.0f}, {-1.0f, 1.0f, 0.0f, 1.0f},
+        { 1.0f, -1.0f, 0.0f, 1.0f}, { 1.0f, 1.0f, 0.0f, 1.0f},
+        { 1.0f,  0.0f, 0.0f, 1.0f}, { 0.0f, 1.0f, 0.0f, 1.0f},
+    };
+    static const struct
+    {
+        unsigned int first_slot, color_index, stride, expected;
+    }
+    tests[] =
+    {
+        { 0, 4, 16, 0xff0000ff},
+        { 0, 5, 16, 0xff00ff00}, /* Rebind all 32 slots without changing the stride. */
+        {30, 4, 32, 0xff0000ff}, /* Only the first instance is fetched. */
+        {31, 0,  0, 0x00000000},
+        {31, 5,  0, 0xff00ff00},
+    };
+    const D3D12_INPUT_LAYOUT_DESC layout = {elements, ARRAY_SIZE(elements)};
+    D3D12_VERTEX_BUFFER_VIEW views[D3D12_IA_VERTEX_INPUT_RESOURCE_SLOT_COUNT] = {{0}};
+    struct test_context_desc desc;
+    struct resource_readback rb;
+    struct test_context context;
+    ID3D12Resource *vb;
+    unsigned int i;
+
+#include "shaders/command/headers/null_vbv_vs.h"
+#include "shaders/command/headers/null_vbv_ps.h"
+
+    memset(&desc, 0, sizeof(desc));
+    desc.no_root_signature = true;
+    desc.rt_width = ARRAY_SIZE(tests);
+    desc.rt_height = 1;
+    if (!init_test_context(&context, &desc))
+        return;
+
+    context.root_signature = create_empty_root_signature(context.device,
+            D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT);
+    context.pipeline_state = create_pipeline_state(context.device, context.root_signature,
+            context.render_target_desc.Format, &null_vbv_vs_dxbc, &null_vbv_ps_dxbc, &layout);
+    vb = create_upload_buffer(context.device, sizeof(data), data);
+    views[30].BufferLocation = ID3D12Resource_GetGPUVirtualAddress(vb);
+    views[30].SizeInBytes = 4 * sizeof(*data);
+    views[30].StrideInBytes = sizeof(*data);
+
+    ID3D12GraphicsCommandList_OMSetRenderTargets(context.list, 1, &context.rtv, false, NULL);
+    ID3D12GraphicsCommandList_SetGraphicsRootSignature(context.list, context.root_signature);
+    ID3D12GraphicsCommandList_SetPipelineState(context.list, context.pipeline_state);
+    ID3D12GraphicsCommandList_IASetPrimitiveTopology(context.list, D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+    ID3D12GraphicsCommandList_RSSetViewports(context.list, 1, &context.viewport);
+    for (i = 0; i < ARRAY_SIZE(tests); ++i)
+    {
+        D3D12_RECT rect = {i, 0, i + 1, 1};
+        unsigned int first = tests[i].first_slot;
+
+        views[31].BufferLocation = tests[i].color_index ? views[30].BufferLocation + tests[i].color_index * sizeof(*data) : 0;
+        views[31].SizeInBytes = tests[i].color_index ? sizeof(*data) : 0;
+        views[31].StrideInBytes = tests[i].stride;
+        ID3D12GraphicsCommandList_IASetVertexBuffers(context.list, first, ARRAY_SIZE(views) - first, &views[first]);
+        ID3D12GraphicsCommandList_RSSetScissorRects(context.list, 1, &rect);
+        ID3D12GraphicsCommandList_DrawInstanced(context.list, 4, 1, 0, 0);
+    }
+
+    transition_resource_state(context.list, context.render_target,
+            D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_SOURCE);
+    get_texture_readback_with_command_list(context.render_target, 0, &rb, context.queue, context.list);
+    for (i = 0; i < ARRAY_SIZE(tests); ++i)
+    {
+        unsigned int color = get_readback_uint(&rb, i, 0, 0);
+        ok(color == tests[i].expected, "Draw %u got %#x, expected %#x.\n", i, color, tests[i].expected);
+    }
+    release_resource_readback(&rb);
+    ID3D12Resource_Release(vb);
+    destroy_test_context(&context);
+}
+
 void test_vbv_stride_edge_cases(void)
 {
     D3D12_GRAPHICS_PIPELINE_STATE_DESC pso_desc;

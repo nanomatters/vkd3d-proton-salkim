@@ -15341,7 +15341,7 @@ static void STDMETHODCALLTYPE d3d12_command_list_IASetVertexBuffers(d3d12_comman
     }
 
     /* Native drivers appear to ignore this call. Buffer bindings are kept as-is. */
-    if (!views)
+    if (!views || !view_count)
         return;
 
     for (i = 0; i < view_count; ++i)
@@ -15394,7 +15394,7 @@ static void STDMETHODCALLTYPE d3d12_command_list_IASetVertexBuffers(d3d12_comman
 
     dyn_state->dirty_flags |= VKD3D_DYNAMIC_STATE_VERTEX_BUFFER_STRIDE;
 
-    vbo_invalidate_mask = ((1u << view_count) - 1u) << start_slot;
+    vbo_invalidate_mask = (~0u >> (32 - view_count)) << start_slot;
     dyn_state->dirty_vbos |= vbo_invalidate_mask;
 
     if (invalidate)

@@ -141,6 +141,7 @@ decl_test(test_null_srv);
 decl_test(test_null_uav);
 decl_test(test_null_rtv);
 decl_test(test_null_vbv);
+decl_test(test_vbv_binding_ranges);
 decl_test(test_get_copyable_footprints);
 decl_test(test_depth_clip);
 decl_test(test_depth_stencil_sampling);
