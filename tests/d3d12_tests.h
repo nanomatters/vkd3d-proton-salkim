@@ -346,6 +346,7 @@ decl_test(test_stress_suballocation_rebar);
 decl_test(test_stress_fallback_render_target_allocation_device);
 decl_test(test_placed_image_alignment);
 decl_test(test_repeated_root_cbv);
+decl_test(test_repeated_root_constants);
 decl_test(test_root_parameter_preservation);
 decl_test(test_cbv_hoisting_sm51);
 decl_test(test_cbv_hoisting_dxil);

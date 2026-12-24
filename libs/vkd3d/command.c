@@ -15059,18 +15059,27 @@ static void d3d12_command_list_set_root_constants(struct d3d12_command_list *lis
     const struct d3d12_root_signature *root_signature = bindings->root_signature;
     const struct vkd3d_shader_root_constant *c;
     VKD3D_UNUSED unsigned int i;
+    uint32_t *dst;
+    size_t size = count * sizeof(*dst);
 
     c = root_signature_get_32bit_constants(root_signature, index);
-    memcpy(&bindings->root_constants[c->constant_index + offset], data, count * sizeof(uint32_t));
+    dst = &bindings->root_constants[c->constant_index + offset];
 
-    bindings->root_constant_dirty_mask |= 1ull << index;
+    /* Check the first and last words inline before comparing a variable-sized block. */
+    if (count && (memcmp(dst, data, sizeof(*dst))
+            || memcmp(&dst[count - 1], (const uint8_t *)data + size - sizeof(*dst), sizeof(*dst))
+            || (count > 2 && memcmp(dst, data, size))))
+    {
+        memcpy(dst, data, size);
+        bindings->root_constant_dirty_mask |= 1ull << index;
+    }
 
 #ifdef VKD3D_ENABLE_BREADCRUMBS
     for (i = 0; i < count; i++)
     {
         VKD3D_BREADCRUMB_AUX32(index);
         VKD3D_BREADCRUMB_AUX32(offset + i);
-        VKD3D_BREADCRUMB_AUX32(((const uint32_t *)data)[i]);
+        VKD3D_BREADCRUMB_AUX32(dst[i]);
         VKD3D_BREADCRUMB_COMMAND_STATE(ROOT_CONST);
     }
 #endif
