@@ -7178,7 +7178,8 @@ static void d3d12_command_list_reset_api_state(struct d3d12_command_list *list,
     d3d12_command_list_iface *iface = &list->ID3D12GraphicsCommandList_iface;
     unsigned int i;
 
-    list->index_buffer.dxgi_format = DXGI_FORMAT_UNKNOWN;
+    memset(&list->index_buffer, 0, sizeof(list->index_buffer));
+    list->index_buffer.is_dirty = true;
 
     list->is_inside_render_pass = false;
     list->render_pass_flags = 0;
@@ -7198,10 +7199,6 @@ static void d3d12_command_list_reset_api_state(struct d3d12_command_list *list,
     list->xfb_buffer_count = 0u;
 
     memset(&list->predication, 0, sizeof(list->predication));
-
-    list->index_buffer.buffer = VK_NULL_HANDLE;
-    list->index_buffer.by_address = false;
-    list->index_buffer.is_dirty = true;
 
     list->current_pipeline = VK_NULL_HANDLE;
     list->command_buffer_pipeline = VK_NULL_HANDLE;
@@ -15342,19 +15339,25 @@ static void STDMETHODCALLTYPE d3d12_command_list_IASetIndexBuffer(d3d12_command_
         const D3D12_INDEX_BUFFER_VIEW *view)
 {
     struct d3d12_command_list *list = impl_from_ID3D12GraphicsCommandList(iface);
+    struct vkd3d_index_buffer *ib = &list->index_buffer;
     const struct vkd3d_unique_resource *resource = NULL;
+    VkBuffer buffer = VK_NULL_HANDLE;
     struct vkd3d_va_range *range;
+    VkDeviceSize offset = 0;
+    bool by_address = false;
     unsigned int mask, size;
     enum VkIndexType index_type;
 
     TRACE("iface %p, view %p.\n", iface, view);
 
-    list->index_buffer.is_dirty = true;
-    list->index_buffer.by_address = false;
-    list->index_buffer.buffer = VK_NULL_HANDLE;
-
     if (!view || view->SizeInBytes == 0)
     {
+        if (ib->by_address || ib->buffer)
+        {
+            ib->buffer = VK_NULL_HANDLE;
+            ib->by_address = false;
+            ib->is_dirty = true;
+        }
         VKD3D_BREADCRUMB_AUX32(0);
         VKD3D_BREADCRUMB_COMMAND_STATE(IBO);
         return;
@@ -15375,8 +15378,7 @@ static void STDMETHODCALLTYPE d3d12_command_list_IASetIndexBuffer(d3d12_command_
             break;
     }
 
-    list->index_buffer.dxgi_format = view->Format;
-    list->index_buffer.vk_type = index_type;
+    ib->dxgi_format = view->Format;
     mask = index_type == VK_INDEX_TYPE_UINT32 ? 3u : 1u;
     size = view->SizeInBytes & ~mask;
     if (view->BufferLocation && !(view->BufferLocation & mask) && size)
@@ -15384,22 +15386,29 @@ static void STDMETHODCALLTYPE d3d12_command_list_IASetIndexBuffer(d3d12_command_
         range = d3d12_command_list_get_ia_range(list, &list->dynamic_state.last_index_range);
         if (d3d12_command_list_use_ia_address(list, range, view->BufferLocation, size, &resource))
         {
-            list->index_buffer.by_address = true;
-            list->index_buffer.offset = view->BufferLocation;
-            list->index_buffer.size = size;
+            by_address = true;
+            offset = view->BufferLocation;
         }
         else if (resource)
         {
-            VkDeviceSize offset = view->BufferLocation - resource->va;
-            list->index_buffer.size = min(size, resource->size - offset) & ~mask;
-            if (list->index_buffer.size)
-            {
-                list->index_buffer.buffer = resource->vk_buffer;
-                list->index_buffer.offset = offset;
-            }
+            offset = view->BufferLocation - resource->va;
+            size = min(size, resource->size - offset) & ~mask;
+            if (size)
+                buffer = resource->vk_buffer;
         }
         else
             WARN("Invalid VA lookup.\n");
+    }
+
+    if (ib->offset != offset || ib->size != size || ib->vk_type != index_type ||
+            ib->buffer != buffer || ib->by_address != by_address)
+    {
+        ib->offset = offset;
+        ib->size = size;
+        ib->vk_type = index_type;
+        ib->buffer = buffer;
+        ib->by_address = by_address;
+        ib->is_dirty = true;
     }
 
     VKD3D_BREADCRUMB_AUX32(index_type == VK_INDEX_TYPE_UINT32 ? 32 : 16);
@@ -15415,7 +15424,7 @@ static void STDMETHODCALLTYPE d3d12_command_list_IASetVertexBuffers(d3d12_comman
     struct d3d12_command_list *list = impl_from_ID3D12GraphicsCommandList(iface);
     struct vkd3d_dynamic_state *dyn_state = &list->dynamic_state;
     struct vkd3d_va_range *range;
-    uint32_t vbo_invalidate_mask, address_vbos = 0;
+    uint32_t dirty_vbos = 0, address_vbos = 0;
     bool unrestricted;
     bool invalidate = false;
     unsigned int i;
@@ -15443,29 +15452,26 @@ static void STDMETHODCALLTYPE d3d12_command_list_IASetVertexBuffers(d3d12_comman
         VkDeviceAddress va = views[i].BufferLocation;
         VkDeviceSize size = views[i].SizeInBytes;
         uint32_t stride = views[i].StrideInBytes;
+        VkBuffer buffer = VK_NULL_HANDLE;
+        VkDeviceSize offset = va;
 
         /* KHR requires stride <= size, including any alignment fixup at draw time. */
         if (va && size && d3d12_command_list_use_ia_address(list,
                 unrestricted || align64(stride, 4) <= size ? range : NULL, va, size, &resource))
-        {
             address_vbos |= 1u << slot;
-            dyn_state->vertex_offsets[slot] = va;
-        }
         else
         {
             if (resource)
             {
-                VkDeviceSize offset = va - resource->va;
-                dyn_state->vertex_buffers[slot] = resource->vk_buffer;
-                dyn_state->vertex_offsets[slot] = offset;
+                buffer = resource->vk_buffer;
+                offset = va - resource->va;
                 size = min(size, resource->size - offset);
             }
             else
             {
                 if (va && size)
                     FIXME("Attempting to bind a VBO VA that does not exist, binding NULL VA ...\n");
-                dyn_state->vertex_buffers[slot] = VK_NULL_HANDLE;
-                dyn_state->vertex_offsets[slot] = 0;
+                offset = 0;
                 stride = VKD3D_NULL_BUFFER_SIZE;
                 size = 0;
             }
@@ -15478,16 +15484,24 @@ static void STDMETHODCALLTYPE d3d12_command_list_IASetVertexBuffers(d3d12_comman
             VKD3D_BREADCRUMB_COMMAND_STATE(VBO);
         }
 
+        if (dyn_state->vertex_offsets[slot] == offset && dyn_state->vertex_sizes[slot] == size &&
+                dyn_state->vertex_strides[slot] == stride && dyn_state->vertex_buffers[slot] == buffer)
+            continue;
+
+        dirty_vbos |= 1u << slot;
         invalidate |= dyn_state->vertex_strides[slot] != stride;
+        dyn_state->vertex_buffers[slot] = buffer;
+        dyn_state->vertex_offsets[slot] = offset;
         dyn_state->vertex_strides[slot] = stride;
         dyn_state->vertex_sizes[slot] = size;
     }
 
-    dyn_state->dirty_flags |= VKD3D_DYNAMIC_STATE_VERTEX_BUFFER_STRIDE;
+    if (!dirty_vbos)
+        return;
 
-    vbo_invalidate_mask = (~0u >> (32 - view_count)) << start_slot;
-    dyn_state->address_vbos = (dyn_state->address_vbos & ~vbo_invalidate_mask) | address_vbos;
-    dyn_state->dirty_vbos |= vbo_invalidate_mask;
+    dyn_state->dirty_flags |= VKD3D_DYNAMIC_STATE_VERTEX_BUFFER_STRIDE;
+    dyn_state->address_vbos = (dyn_state->address_vbos & ~dirty_vbos) | address_vbos;
+    dyn_state->dirty_vbos |= dirty_vbos;
 
     if (invalidate)
         d3d12_command_list_invalidate_current_pipeline(list, false);

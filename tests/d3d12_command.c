@@ -1347,15 +1347,18 @@ void test_vbv_binding_ranges(void)
     };
     static const struct
     {
-        unsigned int first_slot, color_index, stride, expected;
+        unsigned int first_slot, color_index, stride, first_instance, expected;
     }
     tests[] =
     {
-        { 0, 4, 16, 0xff0000ff},
-        { 0, 5, 16, 0xff00ff00}, /* Rebind all 32 slots without changing the stride. */
-        {30, 4, 32, 0xff0000ff}, /* Only the first instance is fetched. */
-        {31, 0,  0, 0x00000000},
-        {31, 5,  0, 0xff00ff00},
+        { 0, 4, 16, 0, 0xff0000ff},
+        { 0, 5, 16, 0, 0xff00ff00}, /* Rebind all 32 slots without changing the stride. */
+        {30, 4, 32, 0, 0xff0000ff}, /* Only the first instance is fetched. */
+        {31, 0,  0, 0, 0x00000000},
+        {31, 5,  0, 0, 0xff00ff00},
+        {30, 4,  0, 1, 0xff0000ff},
+        {30, 4, 16, 1, 0xff00ff00}, /* Only the stride changes. */
+        {30, 4, 16, 1, 0xff00ff00},
     };
     const D3D12_INPUT_LAYOUT_DESC layout = {elements, ARRAY_SIZE(elements)};
     D3D12_VERTEX_BUFFER_VIEW views[D3D12_IA_VERTEX_INPUT_RESOURCE_SLOT_COUNT] = {{0}};
@@ -1395,11 +1398,12 @@ void test_vbv_binding_ranges(void)
         unsigned int first = tests[i].first_slot;
 
         views[31].BufferLocation = tests[i].color_index ? views[30].BufferLocation + tests[i].color_index * sizeof(*data) : 0;
-        views[31].SizeInBytes = tests[i].color_index ? sizeof(*data) : 0;
+        views[31].SizeInBytes = tests[i].color_index ? (1 + tests[i].first_instance) * sizeof(*data) : 0;
         views[31].StrideInBytes = tests[i].stride;
         ID3D12GraphicsCommandList_IASetVertexBuffers(context.list, first, ARRAY_SIZE(views) - first, &views[first]);
+        ID3D12GraphicsCommandList_IASetVertexBuffers(context.list, first, ARRAY_SIZE(views) - first, &views[first]);
         ID3D12GraphicsCommandList_RSSetScissorRects(context.list, 1, &rect);
-        ID3D12GraphicsCommandList_DrawInstanced(context.list, 4, 1, 0, 0);
+        ID3D12GraphicsCommandList_DrawInstanced(context.list, 4, 1, 0, tests[i].first_instance);
     }
 
     transition_resource_state(context.list, context.render_target,
