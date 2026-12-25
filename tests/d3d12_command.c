@@ -1889,7 +1889,10 @@ void test_execute_indirect_multi_dispatch_root_constants(void)
 
 void test_execute_indirect_multi_dispatch(void)
 {
+    static const unsigned int counts[] = {257, 0, 1, 127, 255, 256, ~0u};
     const unsigned int max_indirect_count = 5;
+    ID3D12Resource *count_upload, *count_buffer, *dispatches;
+    D3D12_DISPATCH_ARGUMENTS args[257];
     D3D12_INDIRECT_ARGUMENT_DESC arguments[1];
     ID3D12CommandSignature *signature;
     D3D12_COMMAND_SIGNATURE_DESC desc;
@@ -1951,11 +1954,29 @@ void test_execute_indirect_multi_dispatch(void)
     hr = ID3D12Device_CreateCommandSignature(context.device, &desc, NULL, &IID_ID3D12CommandSignature, (void **)&signature);
     ok(SUCCEEDED(hr), "Failed to create command signature, hr #%x.\n", (int)hr);
 
-    output = create_default_buffer(context.device, 8 * 4, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    output = create_default_buffer(context.device, 8 * 4 + sizeof(counts),
+            D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
     indirect = create_upload_buffer(context.device, sizeof(indirect_data), indirect_data);
+
+    for (iteration = 0; iteration < ARRAY_SIZE(args); ++iteration)
+    {
+        args[iteration].ThreadGroupCountX = iteration % 3;
+        args[iteration].ThreadGroupCountY = 1;
+        args[iteration].ThreadGroupCountZ = 1;
+    }
+    dispatches = create_upload_buffer(context.device, sizeof(args), args);
+    count_upload = create_upload_buffer(context.device, sizeof(counts), counts);
+    count_buffer = create_default_buffer(context.device, 8, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST);
 
     ID3D12GraphicsCommandList_SetComputeRootSignature(context.list, context.root_signature);
     ID3D12GraphicsCommandList_SetPipelineState(context.list, context.pipeline_state);
+
+    /* An upload buffer allows the count to be processed ahead of the main command buffer. */
+    ID3D12GraphicsCommandList_SetComputeRootUnorderedAccessView(context.list, 0,
+            ID3D12Resource_GetGPUVirtualAddress(output) + 8 * 4);
+    ID3D12GraphicsCommandList_ExecuteIndirect(context.list, signature, ARRAY_SIZE(args) - 1,
+            dispatches, sizeof(*args), count_upload, 0);
+    ID3D12GraphicsCommandList_Dispatch(context.list, 1, 1, 1);
 
     for (test_index = 0; test_index < 8; test_index++)
     {
@@ -1988,6 +2009,22 @@ void test_execute_indirect_multi_dispatch(void)
         }
     }
 
+    /* Update the count on the GPU. The following dispatch must keep the same bindings. */
+    for (iteration = 1; iteration < ARRAY_SIZE(counts); ++iteration)
+    {
+        if (iteration > 1)
+            transition_resource_state(context.list, count_buffer,
+                    D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT, D3D12_RESOURCE_STATE_COPY_DEST);
+        ID3D12GraphicsCommandList_CopyBufferRegion(context.list, count_buffer, 4, count_upload, 4 * iteration, 4);
+        transition_resource_state(context.list, count_buffer,
+                D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT);
+        ID3D12GraphicsCommandList_SetComputeRootUnorderedAccessView(context.list, 0,
+                ID3D12Resource_GetGPUVirtualAddress(output) + 4 * (8 + iteration));
+        ID3D12GraphicsCommandList_ExecuteIndirect(context.list, signature, ARRAY_SIZE(args) - 1,
+                dispatches, sizeof(*args), count_buffer, 4);
+        ID3D12GraphicsCommandList_Dispatch(context.list, 1, 1, 1);
+    }
+
     transition_resource_state(context.list, output, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
     get_buffer_readback_with_command_list(output, DXGI_FORMAT_UNKNOWN, &rb, context.queue, context.list);
 
@@ -2007,7 +2044,20 @@ void test_execute_indirect_multi_dispatch(void)
         ok(value == expected, "Iteration %u: Expected %u, got %u.\n", test_index, expected, value);
     }
 
+    for (iteration = 0; iteration < ARRAY_SIZE(counts); ++iteration)
+    {
+        unsigned int value = get_readback_uint(&rb, 8 + iteration, 0, 0);
+        unsigned int i, expected = 1;
+
+        for (i = 1; i <= min(counts[iteration], ARRAY_SIZE(args) - 1); ++i)
+            expected += args[i].ThreadGroupCountX;
+        ok(value == expected, "Count %u: Expected %u, got %u.\n", counts[iteration], expected, value);
+    }
+
     release_resource_readback(&rb);
+    ID3D12Resource_Release(count_buffer);
+    ID3D12Resource_Release(count_upload);
+    ID3D12Resource_Release(dispatches);
     ID3D12Resource_Release(indirect);
     ID3D12Resource_Release(output);
     ID3D12CommandSignature_Release(signature);

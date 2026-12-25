@@ -9115,8 +9115,7 @@ static void d3d12_command_list_check_index_buffer_strip_cut_value(struct d3d12_c
 
 static bool d3d12_command_list_emit_multi_dispatch_indirect_count(struct d3d12_command_list *list,
         VkDeviceAddress indirect_args, uint32_t stride, uint32_t max_commands,
-        VkDeviceAddress count_arg,
-        struct vkd3d_scratch_allocation *scratch)
+        VkDeviceAddress count_arg, bool count_only, struct vkd3d_scratch_allocation *scratch)
 {
     const struct vkd3d_vk_device_procs *vk_procs = &list->device->vk_procs;
     struct vkd3d_multi_dispatch_indirect_info pipeline_info;
@@ -9130,8 +9129,12 @@ static bool d3d12_command_list_emit_multi_dispatch_indirect_count(struct d3d12_c
 
     if (!d3d12_command_allocator_allocate_scratch_memory(list->allocator,
             VKD3D_SCRATCH_POOL_KIND_DEVICE_STORAGE,
-            sizeof(VkDispatchIndirectCommand) * max_commands, sizeof(uint32_t), ~0u, scratch))
+            count_only ? sizeof(uint32_t) : (VkDeviceSize)max_commands * sizeof(VkDispatchIndirectCommand),
+            sizeof(uint32_t), ~0u, scratch))
+    {
+        d3d12_command_list_mark_as_invalid(list, "Failed to allocate indirect dispatch scratch memory.\n");
         return false;
+    }
 
     d3d12_command_list_end_current_render_pass(list, false);
     d3d12_command_list_end_transfer_batch(list, true);
@@ -9147,7 +9150,7 @@ static bool d3d12_command_list_emit_multi_dispatch_indirect_count(struct d3d12_c
     {
         d3d12_command_list_invalidate_current_pipeline(list, true);
     }
-    else
+    else if (!count_only)
     {
         list->cmd.indirect_meta->need_compute_to_indirect_barrier = true;
         list->cmd.indirect_meta->need_compute_to_cbv_barrier = true;
@@ -9156,7 +9159,8 @@ static bool d3d12_command_list_emit_multi_dispatch_indirect_count(struct d3d12_c
     args.indirect_va = indirect_args;
     args.count_va = count_arg;
     args.output_va = scratch->va;
-    args.stride_words = stride / sizeof(uint32_t);
+    /* Vulkan also limits the stored sequence count (VUID 11068). */
+    args.stride_words = count_only ? 0 : stride / sizeof(uint32_t);
     args.max_commands = max_commands;
 
     VK_CALL(vkCmdBindPipeline(vk_patch_cmd_buffer, VK_PIPELINE_BIND_POINT_COMPUTE,
@@ -9165,11 +9169,11 @@ static bool d3d12_command_list_emit_multi_dispatch_indirect_count(struct d3d12_c
             pipeline_info.vk_pipeline_layout, VK_SHADER_STAGE_COMPUTE_BIT,
             sizeof(args), &args);
 
-    VK_CALL(vkCmdDispatch(vk_patch_cmd_buffer,
-            vkd3d_compute_workgroup_count(max_commands, vkd3d_meta_get_multi_dispatch_indirect_workgroup_size()),
-            1, 1));
+    VK_CALL(vkCmdDispatch(vk_patch_cmd_buffer, count_only ? 1 :
+            vkd3d_compute_workgroup_count(max_commands, vkd3d_meta_get_multi_dispatch_indirect_workgroup_size()), 1, 1));
 
-    if (vk_patch_cmd_buffer == list->cmd.vk_command_buffer)
+    /* Explicit preprocessing reads the count in this command buffer. */
+    if (count_only || vk_patch_cmd_buffer == list->cmd.vk_command_buffer)
     {
         memset(&dep_info, 0, sizeof(dep_info));
         dep_info.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
@@ -9182,6 +9186,11 @@ static bool d3d12_command_list_emit_multi_dispatch_indirect_count(struct d3d12_c
         vk_barrier.srcAccessMask = VK_ACCESS_2_SHADER_WRITE_BIT;
         vk_barrier.dstStageMask = VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT;
         vk_barrier.dstAccessMask = VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT;
+        if (count_only)
+        {
+            vk_barrier.dstStageMask |= VK_PIPELINE_STAGE_2_COMMAND_PREPROCESS_BIT_EXT;
+            vk_barrier.dstAccessMask |= VK_ACCESS_2_COMMAND_PREPROCESS_READ_BIT_EXT;
+        }
 
         VK_CALL(vkCmdPipelineBarrier2(vk_patch_cmd_buffer, &dep_info));
     }
@@ -19192,6 +19201,42 @@ restore:
     d3d12_command_list_invalidate_all_state(list);
 }
 
+static bool d3d12_command_list_prepare_dispatch_dgc(struct d3d12_command_list *list,
+        struct d3d12_command_signature *signature, uint32_t max_count,
+        const struct d3d12_resource *arg_buffer, uint64_t offset, VkGeneratedCommandsInfoEXT *info)
+{
+    VkDeviceSize size = (VkDeviceSize)max_count * signature->desc.ByteStride;
+    struct vkd3d_scratch_allocation preprocess;
+    VkDeviceSize preprocess_size;
+    bool explicit_preprocess;
+
+    /* For small dispatch counts, preprocessing can cost more than unrolling. */
+    if (max_count < 256 || !signature->state_template.dgc.layout_implicit || list->predication.va ||
+            max_count > list->device->device_info.device_generated_commands_properties.maxIndirectSequenceCount ||
+            size > UINT32_MAX || offset > arg_buffer->desc.Width || size > arg_buffer->desc.Width - offset ||
+            !d3d12_pipeline_state_is_compute(list->state))
+        return false;
+
+    explicit_preprocess = list->cmd.vk_post_indirect_barrier_commands != list->cmd.vk_command_buffer;
+
+    /* Fall back to unrolling before the count shader writes its output. */
+    if (FAILED(d3d12_command_signature_allocate_preprocess_memory_for_list(list, signature,
+            list->state->compute.vk_pipeline, explicit_preprocess, max_count, &preprocess, &preprocess_size)))
+        return false;
+
+    memset(info, 0, sizeof(*info));
+    info->sType = VK_STRUCTURE_TYPE_GENERATED_COMMANDS_INFO_EXT;
+    info->shaderStages = VK_SHADER_STAGE_COMPUTE_BIT;
+    info->indirectCommandsLayout = explicit_preprocess ? signature->state_template.dgc.layout_preprocess :
+            signature->state_template.dgc.layout_implicit;
+    info->indirectAddress = arg_buffer->res.va + offset;
+    info->indirectAddressSize = size;
+    info->preprocessAddress = preprocess.va;
+    info->preprocessSize = preprocess_size;
+    info->maxSequenceCount = max_count;
+    return true;
+}
+
 static void STDMETHODCALLTYPE d3d12_command_list_ExecuteIndirect(d3d12_command_list_iface *iface,
         ID3D12CommandSignature *command_signature, UINT max_command_count, ID3D12Resource *arg_buffer,
         UINT64 arg_buffer_offset, ID3D12Resource *count_buffer, UINT64 count_buffer_offset)
@@ -19204,7 +19249,9 @@ static void STDMETHODCALLTYPE d3d12_command_list_ExecuteIndirect(d3d12_command_l
     const D3D12_COMMAND_SIGNATURE_DESC *signature_desc = &sig_impl->desc;
     const D3D12_INDIRECT_ARGUMENT_DESC *last_arg_desc;
     struct vkd3d_scratch_allocation scratch;
+    VkGeneratedCommandsInfoEXT generated;
     uint32_t unrolled_stride;
+    bool use_dgc = false;
     unsigned int i;
 
     TRACE("iface %p, command_signature %p, max_command_count %u, arg_buffer %p, "
@@ -19296,14 +19343,13 @@ static void STDMETHODCALLTYPE d3d12_command_list_ExecuteIndirect(d3d12_command_l
     }
     else if (count_buffer)
     {
-        /* Unroll to N normal indirect dispatches, use count buffer to mask dispatches to (0, 0, 0).
-         * Can use this path for indirect trace rays as well since as needed. */
         if (last_arg_desc->Type == D3D12_INDIRECT_ARGUMENT_TYPE_DISPATCH)
         {
+            use_dgc = d3d12_command_list_prepare_dispatch_dgc(list, sig_impl, max_command_count,
+                    arg_impl, arg_buffer_offset, &generated);
             if (!d3d12_command_list_emit_multi_dispatch_indirect_count(list,
-                    arg_impl->res.va + arg_buffer_offset,
-                    unrolled_stride, max_command_count,
-                    count_impl->res.va + count_buffer_offset, &scratch))
+                    arg_impl->res.va + arg_buffer_offset, unrolled_stride, max_command_count,
+                    count_impl->res.va + count_buffer_offset, use_dgc, &scratch))
                 return;
 
             unrolled_stride = sizeof(VkDispatchIndirectCommand);
@@ -19402,8 +19448,30 @@ static void STDMETHODCALLTYPE d3d12_command_list_ExecuteIndirect(d3d12_command_l
                 break;
             }
 
-            /* Without state changes, we can always just unroll the dispatches.
-             * Not the most useful feature ever, but it has to work. */
+            if (use_dgc)
+            {
+                VkGeneratedCommandsPipelineInfoEXT pipeline_info;
+                bool preprocess = generated.indirectCommandsLayout == sig_impl->state_template.dgc.layout_preprocess;
+
+                pipeline_info.sType = VK_STRUCTURE_TYPE_GENERATED_COMMANDS_PIPELINE_INFO_EXT;
+                pipeline_info.pNext = NULL;
+                pipeline_info.pipeline = list->current_pipeline;
+                generated.pNext = &pipeline_info;
+                generated.sequenceCountAddress = scratch.va;
+
+                if (preprocess)
+                {
+                    VK_CALL(vkCmdPreprocessGeneratedCommandsEXT(list->cmd.vk_post_indirect_barrier_commands,
+                            &generated, list->cmd.vk_command_buffer));
+                    list->cmd.indirect_meta->need_preprocess_barrier = true;
+                }
+
+                /* A single DISPATCH token changes no bindings. */
+                VK_CALL(vkCmdExecuteGeneratedCommandsEXT(list->cmd.vk_command_buffer, preprocess, &generated));
+                break;
+            }
+
+            /* Unused commands have been masked to (0, 0, 0) by the count shader. */
             for (i = 0; i < max_command_count; i++)
             {
                 VK_CALL(vkCmdDispatchIndirect(list->cmd.vk_command_buffer, scratch.buffer, scratch.offset));
@@ -27622,14 +27690,14 @@ static void d3d12_command_signature_cleanup(struct d3d12_command_signature *sign
     {
         VK_CALL(vkDestroyBuffer(signature->device->vk_device, signature->state_template.dgc.buffer, NULL));
         vkd3d_free_device_memory(signature->device, &signature->state_template.dgc.memory);
+    }
 
-        if (signature->device->device_info.device_generated_commands_features.deviceGeneratedCommands)
-        {
-            VK_CALL(vkDestroyIndirectCommandsLayoutEXT(signature->device->vk_device,
-                    signature->state_template.dgc.layout_implicit, NULL));
-            VK_CALL(vkDestroyIndirectCommandsLayoutEXT(signature->device->vk_device,
-                    signature->state_template.dgc.layout_preprocess, NULL));
-        }
+    if (signature->state_template.dgc.layout_implicit)
+    {
+        VK_CALL(vkDestroyIndirectCommandsLayoutEXT(signature->device->vk_device,
+                signature->state_template.dgc.layout_implicit, NULL));
+        VK_CALL(vkDestroyIndirectCommandsLayoutEXT(signature->device->vk_device,
+                signature->state_template.dgc.layout_preprocess, NULL));
     }
 
     d3d_destruction_notifier_free(&signature->destruction_notifier);
@@ -27771,6 +27839,7 @@ static HRESULT d3d12_command_signature_init_indirect_commands_layout(
 {
     const struct vkd3d_vk_device_procs *vk_procs = &device->vk_procs;
     VkIndirectCommandsLayoutCreateInfoEXT create_info;
+    VkIndirectCommandsLayoutEXT implicit, preprocess;
     VkResult vr;
 
     memset(&create_info, 0, sizeof(create_info));
@@ -27813,15 +27882,21 @@ static HRESULT d3d12_command_signature_init_indirect_commands_layout(
     /* Need two separate DGC layouts since if we set EXPLICIT_PREPROCESS, we must use preprocess if the flag is set.
      * We don't always want to use explicit preprocess (especially when we cannot hoist), so pick the appropriate
      * layout at ExecuteIndirect time. */
-    vr = VK_CALL(vkCreateIndirectCommandsLayoutEXT(device->vk_device, &create_info, NULL,
-            &signature->state_template.dgc.layout_implicit));
+    vr = VK_CALL(vkCreateIndirectCommandsLayoutEXT(device->vk_device, &create_info, NULL, &implicit));
     if (vr != VK_SUCCESS)
         return hresult_from_vk_result(vr);
 
     create_info.flags = VK_INDIRECT_COMMANDS_LAYOUT_USAGE_EXPLICIT_PREPROCESS_BIT_EXT;
-    vr = VK_CALL(vkCreateIndirectCommandsLayoutEXT(device->vk_device, &create_info, NULL,
-            &signature->state_template.dgc.layout_preprocess));
-    return hresult_from_vk_result(vr);
+    vr = VK_CALL(vkCreateIndirectCommandsLayoutEXT(device->vk_device, &create_info, NULL, &preprocess));
+    if (vr != VK_SUCCESS)
+    {
+        VK_CALL(vkDestroyIndirectCommandsLayoutEXT(device->vk_device, implicit, NULL));
+        return hresult_from_vk_result(vr);
+    }
+
+    signature->state_template.dgc.layout_implicit = implicit;
+    signature->state_template.dgc.layout_preprocess = preprocess;
+    return S_OK;
 }
 
 static HRESULT d3d12_command_signature_allocate_stream_memory_for_list(
@@ -28411,6 +28486,20 @@ HRESULT d3d12_command_signature_create(struct d3d12_device *device, struct d3d12
         /* Heuristic. If game uses fancy execute indirect we're more inclined to split command buffers
          * for optimal reordering. */
         vkd3d_atomic_uint32_store_explicit(&device->device_has_dgc_templates, 1, vkd3d_memory_order_relaxed);
+    }
+    else if (pipeline_type == VKD3D_PIPELINE_TYPE_COMPUTE && desc->NumArgumentDescs == 1 &&
+            device->device_info.device_generated_commands_features.deviceGeneratedCommands &&
+            !(desc->ByteStride & 3) && !device->workarounds.tiler_suspend_resume &&
+            desc->ByteStride <= device->device_info.device_generated_commands_properties.maxIndirectCommandsIndirectStride)
+    {
+        VkIndirectCommandsLayoutTokenEXT token;
+
+        /* Dispatch-only signatures can always fall back to the unrolled path. */
+        memset(&token, 0, sizeof(token));
+        token.sType = VK_STRUCTURE_TYPE_INDIRECT_COMMANDS_LAYOUT_TOKEN_EXT;
+        token.type = VK_INDIRECT_COMMANDS_TOKEN_TYPE_DISPATCH_EXT;
+        if (FAILED(d3d12_command_signature_init_indirect_commands_layout(object, NULL, device, &token, 1, desc->ByteStride)))
+            WARN("Failed to create optional indirect dispatch layout.\n");
     }
 out:
 
