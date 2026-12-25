@@ -16655,8 +16655,8 @@ static void d3d12_command_list_clear_uav_with_copy(struct d3d12_command_list *li
         element_count = full_rect.right * full_rect.bottom;
     }
 
-    element_count *= view_extent.depth;
-    scratch_buffer_size = element_count * format->byte_count;
+    /* Each slice copies from the same buffer offset. */
+    scratch_buffer_size = (VkDeviceSize)element_count * format->byte_count;
 
     if (!d3d12_command_allocator_allocate_scratch_memory(list->allocator,
             VKD3D_SCRATCH_POOL_KIND_DEVICE_STORAGE,
