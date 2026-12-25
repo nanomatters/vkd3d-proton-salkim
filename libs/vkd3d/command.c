@@ -16748,7 +16748,8 @@ static void d3d12_command_list_clear_uav_with_copy(struct d3d12_command_list *li
 
     copy_region.imageSubresource.aspectMask = format->vk_aspect_mask;
     copy_region.imageSubresource.mipLevel = args->u.image.mip_slice;
-    copy_region.imageSubresource.baseArrayLayer = base_layer;
+    /* A 3D view selects slices with imageOffset.z. */
+    copy_region.imageSubresource.baseArrayLayer = 0;
     copy_region.imageOffset.z = 0;
     copy_region.imageExtent.depth = 1;
     copy_region.imageSubresource.layerCount = 1;

@@ -826,6 +826,7 @@ void test_clear_unordered_access_view_image(void)
         unsigned int values[4];
         unsigned int expected;
         bool is_float;
+        bool volume_rt;
     }
     tests[] =
     {
@@ -862,6 +863,10 @@ void test_clear_unordered_access_view_image(void)
         {DXGI_FORMAT_R8G8B8A8_UNORM,  1, 1, 0, 0, 1, 0, {{0}}, {1,       2, 3, 4}, 0x04030201},
         {DXGI_FORMAT_R11G11B10_FLOAT, 1, 1, 0, 0, 1, 0, {{0}}, {0,       0, 0, 0}, 0x00000000},
         {DXGI_FORMAT_R11G11B10_FLOAT, 1, 1, 0, 0, 1, 0, {{0}}, {1,       2, 3, 4}, 0x00c01001},
+        /* A renderable volume may need a buffer copy for a non-zero integer clear. */
+        {DXGI_FORMAT_R11G11B10_FLOAT, 1, 4, 0, 1, 2, 0, {{0}}, {1, 2, 3, 4}, 0x00c01001, false, true},
+        {DXGI_FORMAT_R11G11B10_FLOAT, 1, 4, 0, 1, 2, 2, {{1, 2, 3, 4}, {5, 6, 14, 11}},
+                {1, 2, 3, 4}, 0x00c01001, false, true},
         {DXGI_FORMAT_R9G9B9E5_SHAREDEXP, 1, 1, 0, 0, 1, 0, {{0}}, {1,    2, 3, 4}, 0x200c0401},
         /* Test float clears with formats. */
         {DXGI_FORMAT_R16G16_UNORM,    1, 1, 0, 0, 1, 0, {{0}},
@@ -916,7 +921,12 @@ void test_clear_unordered_access_view_image(void)
         {
             vkd3d_test_set_context("Dim %u, Test %u", d, i);
 
-            if (tests[i].image_layers > 1 && !uav_dimensions[d].is_layered)
+            if (tests[i].volume_rt)
+            {
+                if (uav_dimensions[d].resource_dim != D3D12_RESOURCE_DIMENSION_TEXTURE3D)
+                    continue;
+            }
+            else if (tests[i].image_layers > 1 && !uav_dimensions[d].is_layered)
                 continue;
 
             memset(&format_support, 0, sizeof(format_support));
@@ -943,6 +953,8 @@ void test_clear_unordered_access_view_image(void)
             resource_desc.SampleDesc.Quality = 0;
             resource_desc.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
             resource_desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+            if (tests[i].volume_rt)
+                resource_desc.Flags |= D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
 
             if (FAILED(hr = ID3D12Device_CreateCommittedResource(device, &heap_properties,
                     D3D12_HEAP_FLAG_NONE, &resource_desc, D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
