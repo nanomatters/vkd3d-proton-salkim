@@ -347,9 +347,7 @@ static HRESULT d3d12_heap_init(struct d3d12_heap *heap, struct d3d12_device *dev
     }
 
     if (prefer_device_local && is_upload_heap(&desc->Properties) &&
-            !(desc->Flags & D3D12_HEAP_FLAG_SHARED_CROSS_ADAPTER) &&
-            !VKD3D_CONFIG_FLAG_IS_SET(NO_UPLOAD_HVV) && !VKD3D_CONFIG_FLAG_IS_SET(NO_GPU_UPLOAD_HEAP) &&
-            !VKD3D_CONFIG_FLAG_IS_SET(FORCE_HOST_CACHED))
+            !(desc->Flags & D3D12_HEAP_FLAG_SHARED_CROSS_ADAPTER) && vkd3d_cpu_visible_vidmem_hint_enabled())
         alloc_info.extra_allocation_flags |= VKD3D_ALLOCATION_FLAG_PREFER_DEVICE_LOCAL_UPLOAD;
 
     if (!(alloc_info.heap_desc.Flags & D3D12_HEAP_FLAG_DENY_BUFFERS))

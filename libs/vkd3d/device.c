@@ -1,7 +1,8 @@
 /*
  * Salkim modifications by Erhan Bilgili on:
  * 2026-09-11, 2026-09-26, 2026-09-30, 2026-10-03, 2026-10-14, 2026-10-30,
- * 2026-11-03, 2026-11-28, 2026-11-29, 2026-11-30, 2026-12-02, 2026-12-03.
+ * 2026-11-03, 2026-11-28, 2026-11-29, 2026-11-30, 2026-12-02, 2026-12-03,
+ * 2026-12-25.
  * Modification notice added on 2026-09-28.
  *
  * Copyright 2016 Józef Kucia for CodeWeavers
@@ -3962,7 +3963,7 @@ HRESULT STDMETHODCALLTYPE d3d12_device_QueryInterface(d3d12_device_iface *iface,
             || IsEqualGUID(riid, &IID_ID3D12DXVKInteropDevice1)
             || IsEqualGUID(riid, &IID_ID3D12DXVKInteropDevice2)
             || IsEqualGUID(riid, &IID_ID3D12DXVKInteropDevice3)
-            || IsEqualGUID(riid, &IID_ID3D12DXVKInteropDevice4))
+            || (IsEqualGUID(riid, &IID_ID3D12DXVKInteropDevice4) && vkd3d_cpu_visible_vidmem_hint_enabled()))
     {
         d3d12_dxvk_interop_device_AddRef(&device->ID3D12DXVKInteropDevice_iface);
         *object = &device->ID3D12DXVKInteropDevice_iface;

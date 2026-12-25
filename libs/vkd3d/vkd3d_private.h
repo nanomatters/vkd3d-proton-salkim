@@ -2,7 +2,7 @@
  * Salkim modifications by Erhan Bilgili on:
  * 2026-09-01, 2026-09-12, 2026-09-18, 2026-09-19, 2026-09-26,
  * 2026-10-03, 2026-10-10, 2026-11-27, 2026-11-28, 2026-11-29, 2026-11-30,
- * 2026-12-01, 2026-12-02, 2026-12-03.
+ * 2026-12-01, 2026-12-02, 2026-12-03, 2026-12-25.
  * Modification notice added on 2026-09-28.
  *
  * Copyright 2016 Józef Kucia for CodeWeavers
@@ -1083,6 +1083,12 @@ struct d3d12_heap
     struct vkd3d_private_store private_store;
     struct d3d_destruction_notifier destruction_notifier;
 };
+
+static inline bool vkd3d_cpu_visible_vidmem_hint_enabled(void)
+{
+    return !VKD3D_CONFIG_FLAG_IS_SET(NO_UPLOAD_HVV) && !VKD3D_CONFIG_FLAG_IS_SET(NO_GPU_UPLOAD_HEAP) &&
+            !VKD3D_CONFIG_FLAG_IS_SET(FORCE_HOST_CACHED);
+}
 
 HRESULT d3d12_heap_create(struct d3d12_device *device, const D3D12_HEAP_DESC *desc,
         void *host_address, bool prefer_device_local, struct d3d12_heap **heap);
