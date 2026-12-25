@@ -4778,6 +4778,13 @@ struct vkd3d_clear_uav_args
     VkExtent2D extent;
 };
 
+struct vkd3d_clear_uav_3d_args
+{
+    struct vkd3d_clear_uav_args base;
+    int32_t first_slice;
+    int32_t slice_count;
+};
+
 struct vkd3d_clear_uav_pipelines
 {
     VkPipeline buffer;
@@ -4785,6 +4792,7 @@ struct vkd3d_clear_uav_pipelines
     VkPipeline image_1d;
     VkPipeline image_2d;
     VkPipeline image_3d;
+    VkPipeline image_3d_partial;
     VkPipeline image_1d_array;
     VkPipeline image_2d_array;
 };
@@ -5352,7 +5360,7 @@ HRESULT vkd3d_meta_ops_cleanup(struct vkd3d_meta_ops *meta_ops, struct d3d12_dev
 struct vkd3d_clear_uav_pipeline vkd3d_meta_get_clear_buffer_uav_pipeline(struct vkd3d_meta_ops *meta_ops,
         bool as_uint, bool raw, bool heap);
 struct vkd3d_clear_uav_pipeline vkd3d_meta_get_clear_image_uav_pipeline(struct vkd3d_meta_ops *meta_ops,
-        VkImageViewType image_view_type, bool as_uint, bool heap);
+        VkImageViewType image_view_type, bool as_uint, bool heap, bool partial);
 VkExtent3D vkd3d_meta_get_clear_image_uav_workgroup_size(VkImageViewType view_type);
 
 static inline VkExtent3D vkd3d_meta_get_clear_buffer_uav_workgroup_size()

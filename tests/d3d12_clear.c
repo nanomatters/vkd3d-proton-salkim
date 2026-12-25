@@ -826,7 +826,8 @@ void test_clear_unordered_access_view_image(void)
         unsigned int values[4];
         unsigned int expected;
         bool is_float;
-        bool volume_rt;
+        unsigned int volume_size;
+        D3D12_RESOURCE_FLAGS flags;
     }
     tests[] =
     {
@@ -864,9 +865,14 @@ void test_clear_unordered_access_view_image(void)
         {DXGI_FORMAT_R11G11B10_FLOAT, 1, 1, 0, 0, 1, 0, {{0}}, {0,       0, 0, 0}, 0x00000000},
         {DXGI_FORMAT_R11G11B10_FLOAT, 1, 1, 0, 0, 1, 0, {{0}}, {1,       2, 3, 4}, 0x00c01001},
         /* A renderable volume may need a buffer copy for a non-zero integer clear. */
-        {DXGI_FORMAT_R11G11B10_FLOAT, 1, 4, 0, 1, 2, 0, {{0}}, {1, 2, 3, 4}, 0x00c01001, false, true},
+        {DXGI_FORMAT_R11G11B10_FLOAT, 1, 4, 0, 1, 2, 0, {{0}},
+                {1, 2, 3, 4}, 0x00c01001, false, IMAGE_SIZE, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET},
         {DXGI_FORMAT_R11G11B10_FLOAT, 1, 4, 0, 1, 2, 2, {{1, 2, 3, 4}, {5, 6, 14, 11}},
-                {1, 2, 3, 4}, 0x00c01001, false, true},
+                {1, 2, 3, 4}, 0x00c01001, false, IMAGE_SIZE, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET},
+        /* Verify that a partial clear leaves the first and last slices untouched. */
+        {DXGI_FORMAT_R11G11B10_FLOAT, 1, 4, 0, 1, 2, 0, {{0}}, {1, 2, 3, 4}, 0x00c01001, false, 128},
+        {DXGI_FORMAT_R32_FLOAT,       1, 4, 0, 1, 2, 1, {{3, 2, 127, 123}},
+                {0x3f000000, 0, 0, 0}, 0x3f000000, true, 128},
         {DXGI_FORMAT_R9G9B9E5_SHAREDEXP, 1, 1, 0, 0, 1, 0, {{0}}, {1,    2, 3, 4}, 0x200c0401},
         /* Test float clears with formats. */
         {DXGI_FORMAT_R16G16_UNORM,    1, 1, 0, 0, 1, 0, {{0}},
@@ -921,7 +927,7 @@ void test_clear_unordered_access_view_image(void)
         {
             vkd3d_test_set_context("Dim %u, Test %u", d, i);
 
-            if (tests[i].volume_rt)
+            if (tests[i].volume_size)
             {
                 if (uav_dimensions[d].resource_dim != D3D12_RESOURCE_DIMENSION_TEXTURE3D)
                     continue;
@@ -942,8 +948,8 @@ void test_clear_unordered_access_view_image(void)
 
             resource_desc.Dimension = uav_dimensions[d].resource_dim;
             resource_desc.Alignment = D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT;
-            resource_desc.Width = IMAGE_SIZE;
-            resource_desc.Height = IMAGE_SIZE;
+            resource_desc.Width = tests[i].volume_size ? tests[i].volume_size : IMAGE_SIZE;
+            resource_desc.Height = resource_desc.Width;
             if (uav_dimensions[d].resource_dim == D3D12_RESOURCE_DIMENSION_TEXTURE1D)
                 resource_desc.Height = 1;
             resource_desc.DepthOrArraySize = tests[i].image_layers;
@@ -952,9 +958,7 @@ void test_clear_unordered_access_view_image(void)
             resource_desc.SampleDesc.Count = 1;
             resource_desc.SampleDesc.Quality = 0;
             resource_desc.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
-            resource_desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
-            if (tests[i].volume_rt)
-                resource_desc.Flags |= D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+            resource_desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS | tests[i].flags;
 
             if (FAILED(hr = ID3D12Device_CreateCommittedResource(device, &heap_properties,
                     D3D12_HEAP_FLAG_NONE, &resource_desc, D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
@@ -1038,7 +1042,7 @@ void test_clear_unordered_access_view_image(void)
 
             image_depth = uav_dimensions[d].resource_dim == D3D12_RESOURCE_DIMENSION_TEXTURE3D
                     ? max(tests[i].image_layers >> tests[i].mip_level, 1u) : 1;
-            image_size = max(IMAGE_SIZE >> tests[i].mip_level, 1u);
+            image_size = max(resource_desc.Width >> tests[i].mip_level, 1u);
 
             for (layer = 0; layer < tests[i].image_layers / image_depth; ++layer)
             {

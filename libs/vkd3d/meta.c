@@ -444,6 +444,7 @@ static void vkd3d_clear_uav_ops_cleanup(struct vkd3d_clear_uav_ops *meta_clear_u
         VK_CALL(vkDestroyPipeline(device->vk_device, pipeline_sets[i]->image_1d, NULL));
         VK_CALL(vkDestroyPipeline(device->vk_device, pipeline_sets[i]->image_2d, NULL));
         VK_CALL(vkDestroyPipeline(device->vk_device, pipeline_sets[i]->image_3d, NULL));
+        VK_CALL(vkDestroyPipeline(device->vk_device, pipeline_sets[i]->image_3d_partial, NULL));
         VK_CALL(vkDestroyPipeline(device->vk_device, pipeline_sets[i]->image_1d_array, NULL));
         VK_CALL(vkDestroyPipeline(device->vk_device, pipeline_sets[i]->image_2d_array, NULL));
     }
@@ -469,11 +470,16 @@ static HRESULT vkd3d_clear_uav_ops_init(struct vkd3d_clear_uav_ops *meta_clear_u
       { &meta_clear_uav_ops->vk_set_layout_image,      &meta_clear_uav_ops->vk_pipeline_layout_image,      VK_DESCRIPTOR_TYPE_STORAGE_IMAGE },
     };
 
+    static const VkBool32 partial = VK_TRUE;
+    static const VkSpecializationMapEntry entry = { 0, 0, sizeof(partial) };
+    static const VkSpecializationInfo partial_info = { 1, &entry, sizeof(partial), &partial };
+
     struct {
       VkPipeline *pipeline;
       VkPipelineLayout *pipeline_layout;
       const uint32_t *code;
       size_t code_size;
+      const VkSpecializationInfo *specialization;
     }
     pipelines[] =
     {
@@ -495,6 +501,9 @@ static HRESULT vkd3d_clear_uav_ops_init(struct vkd3d_clear_uav_ops *meta_clear_u
       { &meta_clear_uav_ops->clear_float.image_3d,
         &meta_clear_uav_ops->vk_pipeline_layout_image,
         SPIRV_CODE(cs_clear_uav_image_3d_float) },
+      { &meta_clear_uav_ops->clear_float.image_3d_partial,
+        &meta_clear_uav_ops->vk_pipeline_layout_image,
+        SPIRV_CODE(cs_clear_uav_image_3d_float), &partial_info },
       { &meta_clear_uav_ops->clear_uint.buffer,
         &meta_clear_uav_ops->vk_pipeline_layout_buffer,
         SPIRV_CODE(cs_clear_uav_buffer_uint) },
@@ -516,6 +525,9 @@ static HRESULT vkd3d_clear_uav_ops_init(struct vkd3d_clear_uav_ops *meta_clear_u
       { &meta_clear_uav_ops->clear_uint.image_3d,
         &meta_clear_uav_ops->vk_pipeline_layout_image,
         SPIRV_CODE(cs_clear_uav_image_3d_uint) },
+      { &meta_clear_uav_ops->clear_uint.image_3d_partial,
+        &meta_clear_uav_ops->vk_pipeline_layout_image,
+        SPIRV_CODE(cs_clear_uav_image_3d_uint), &partial_info },
     };
 
     memset(meta_clear_uav_ops, 0, sizeof(*meta_clear_uav_ops));
@@ -527,11 +539,12 @@ static HRESULT vkd3d_clear_uav_ops_init(struct vkd3d_clear_uav_ops *meta_clear_u
 
     push_constant_range.stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
     push_constant_range.offset = 0;
-    push_constant_range.size = sizeof(struct vkd3d_clear_uav_args);
 
     for (i = 0; i < ARRAY_SIZE(set_layouts); i++)
     {
         set_binding.descriptorType = set_layouts[i].descriptor_type;
+        push_constant_range.size = set_binding.descriptorType == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE ?
+                sizeof(struct vkd3d_clear_uav_3d_args) : sizeof(struct vkd3d_clear_uav_args);
 
         if (!use_heap)
             vr = vkd3d_meta_create_descriptor_set_layout(device, 1, &set_binding, true, set_layouts[i].set_layout);
@@ -555,7 +568,7 @@ static HRESULT vkd3d_clear_uav_ops_init(struct vkd3d_clear_uav_ops *meta_clear_u
     for (i = 0; i < ARRAY_SIZE(pipelines); i++)
     {
         if ((vr = vkd3d_meta_create_compute_pipeline(device, pipelines[i].code_size, pipelines[i].code,
-                *pipelines[i].pipeline_layout, NULL, true, NULL, pipelines[i].pipeline)) < 0)
+                *pipelines[i].pipeline_layout, pipelines[i].specialization, true, NULL, pipelines[i].pipeline)) < 0)
         {
             ERR("Failed to create compute pipeline %u, vr %d.\n", i, vr);
             goto fail;
@@ -585,7 +598,7 @@ struct vkd3d_clear_uav_pipeline vkd3d_meta_get_clear_buffer_uav_pipeline(struct 
 }
 
 struct vkd3d_clear_uav_pipeline vkd3d_meta_get_clear_image_uav_pipeline(struct vkd3d_meta_ops *meta_ops,
-        VkImageViewType image_view_type, bool as_uint, bool heap)
+        VkImageViewType image_view_type, bool as_uint, bool heap, bool partial)
 {
     struct vkd3d_clear_uav_ops *meta_clear_uav_ops = heap ? &meta_ops->clear_uav_heap : &meta_ops->clear_uav_legacy;
     struct vkd3d_clear_uav_pipeline info;
@@ -606,7 +619,7 @@ struct vkd3d_clear_uav_pipeline vkd3d_meta_get_clear_image_uav_pipeline(struct v
             info.vk_pipeline = pipelines->image_2d;
             break;
         case VK_IMAGE_VIEW_TYPE_3D:
-            info.vk_pipeline = pipelines->image_3d;
+            info.vk_pipeline = partial ? pipelines->image_3d_partial : pipelines->image_3d;
             break;
         case VK_IMAGE_VIEW_TYPE_1D_ARRAY:
             info.vk_pipeline = pipelines->image_1d_array;

@@ -16395,7 +16395,7 @@ static void d3d12_command_list_clear_uav(struct d3d12_command_list *list,
     const struct vkd3d_vk_device_procs *vk_procs = &list->device->vk_procs;
     VkExtent3D workgroup_size, workgroup_count, view_extent;
     struct vkd3d_clear_uav_pipeline pipeline;
-    struct vkd3d_clear_uav_args clear_args;
+    struct vkd3d_clear_uav_3d_args clear_args;
     VkDescriptorBufferInfo buffer_info;
     const struct vkd3d_format *format;
     VkDescriptorImageInfo image_info;
@@ -16403,6 +16403,8 @@ static void d3d12_command_list_clear_uav(struct d3d12_command_list *list,
     VkWriteDescriptorSet write_set;
     unsigned int i, j, layer_count;
     uint32_t max_workgroup_count;
+    bool partial_3d = false;
+    uint32_t arg_size = sizeof(clear_args.base);
     bool sampler_feedback_clear;
 
     d3d12_command_list_track_resource_usage(list, resource, true);
@@ -16425,7 +16427,7 @@ static void d3d12_command_list_clear_uav(struct d3d12_command_list *list,
         rects = NULL;
     }
     else
-        clear_args.clear_color = *clear_color;
+        clear_args.base.clear_color = *clear_color;
 
     memset(&write_set, 0, sizeof(write_set));
     write_set.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
@@ -16473,13 +16475,17 @@ static void d3d12_command_list_clear_uav(struct d3d12_command_list *list,
         }
         else
         {
-            layer_count = min(max(1, resource->desc.DepthOrArraySize >> args->u.image.mip_slice) -
-                              args->u.image.first_array_slice, args->u.image.array_size);
+            layer_count = min(view_extent.depth - min(view_extent.depth, args->u.image.first_array_slice),
+                    args->u.image.array_size);
+            partial_3d = layer_count != view_extent.depth;
+            clear_args.first_slice = args->u.image.first_array_slice;
+            clear_args.slice_count = layer_count;
+            arg_size = sizeof(clear_args);
         }
 
         pipeline = vkd3d_meta_get_clear_image_uav_pipeline(
                 &list->device->meta_ops, args->u.image.vk_view_type,
-                format->type == VKD3D_FORMAT_TYPE_UINT, args->use_heap);
+                format->type == VKD3D_FORMAT_TYPE_UINT, args->use_heap, partial_3d);
         workgroup_size = vkd3d_meta_get_clear_image_uav_workgroup_size(args->u.image.vk_view_type);
     }
     else
@@ -16564,14 +16570,14 @@ static void d3d12_command_list_clear_uav(struct d3d12_command_list *list,
          * ignore the y and z dimensions. */
         for (j = 0; j < workgroup_count.width; j += max_workgroup_count)
         {
-            clear_args.offset.x = curr_rect.left + j * workgroup_size.width;
-            clear_args.offset.y = curr_rect.top;
-            clear_args.extent.width = curr_rect.right - clear_args.offset.x;
-            clear_args.extent.height = curr_rect.bottom - clear_args.offset.y;
+            clear_args.base.offset.x = curr_rect.left + j * workgroup_size.width;
+            clear_args.base.offset.y = curr_rect.top;
+            clear_args.base.extent.width = curr_rect.right - clear_args.base.offset.x;
+            clear_args.base.extent.height = curr_rect.bottom - clear_args.base.offset.y;
 
             d3d12_command_list_meta_push_data(list, list->cmd.vk_command_buffer,
                     pipeline.vk_pipeline_layout, VK_SHADER_STAGE_COMPUTE_BIT,
-                    sizeof(clear_args), &clear_args);
+                    arg_size, &clear_args);
 
             VK_CALL(vkCmdDispatch(list->cmd.vk_command_buffer,
                     min(workgroup_count.width - j, max_workgroup_count),
@@ -16878,7 +16884,7 @@ static const struct vkd3d_format *vkd3d_clear_uav_find_uint_format(struct d3d12_
 }
 
 static inline bool vkd3d_clear_uav_info_from_metadata(struct vkd3d_clear_uav_info *args,
-        const struct vkd3d_descriptor_metadata_view *metadata)
+        const struct vkd3d_descriptor_metadata_view *metadata, const struct d3d12_resource *resource)
 {
     args->view = NULL;
     args->use_heap = false;
@@ -16888,6 +16894,11 @@ static inline bool vkd3d_clear_uav_info_from_metadata(struct vkd3d_clear_uav_inf
     {
         args->u.image = metadata->info.image;
         args->view = metadata->info.image.view;
+        /* Sliced storage views can address the wrong texels on NVIDIA. Clear through the full mip. */
+        if (args->view && args->u.image.vk_view_type == VK_IMAGE_VIEW_TYPE_3D &&
+                (args->u.image.first_array_slice ||
+                        args->u.image.array_size < max(1, resource->desc.DepthOrArraySize >> args->u.image.mip_slice)))
+            args->view = NULL;
         args->clear_dxgi_format = metadata->info.image.dxgi_format;
         return true;
     }
@@ -17000,17 +17011,12 @@ static void vkd3d_texture_view_desc_convert_from_metadata(
     desc->image_usage = VK_IMAGE_USAGE_STORAGE_BIT;
     desc->miplevel_count = 1;
     desc->layer_count = 1;
-    desc->w_size = 1;
+    desc->w_size = meta->vk_view_type == VK_IMAGE_VIEW_TYPE_3D ? VK_REMAINING_3D_SLICES_EXT : 1;
     desc->allowed_swizzle = false;
     desc->view_type = meta->vk_view_type;
     desc->miplevel_idx = meta->mip_slice;
 
-    if (meta->vk_view_type == VK_IMAGE_VIEW_TYPE_3D)
-    {
-        desc->w_offset = meta->first_array_slice;
-        desc->w_size = meta->array_size;
-    }
-    else
+    if (meta->vk_view_type != VK_IMAGE_VIEW_TYPE_3D)
     {
         desc->layer_idx = meta->first_array_slice;
         desc->layer_count = meta->array_size;
@@ -17392,7 +17398,7 @@ static void STDMETHODCALLTYPE d3d12_command_list_ClearUnorderedAccessViewUint(d3
     if (!resource_impl || !metadata.view)
         return;
 
-    if (!vkd3d_clear_uav_info_from_metadata(&args, metadata.view))
+    if (!vkd3d_clear_uav_info_from_metadata(&args, metadata.view, resource_impl))
         return;
 
     /* We may be able to implement the clear trivially with vkCmdClearColorImage or vkCmdFillBuffer.
@@ -17557,7 +17563,7 @@ static void STDMETHODCALLTYPE d3d12_command_list_ClearUnorderedAccessViewFloat(d
     if (!resource_impl || !metadata.view)
         return;
 
-    if (!vkd3d_clear_uav_info_from_metadata(&args, metadata.view))
+    if (!vkd3d_clear_uav_info_from_metadata(&args, metadata.view, resource_impl))
         return;
 
     if (args.clear_dxgi_format)
