@@ -1,6 +1,6 @@
 
 /*
- * Salkim modifications by Erhan Bilgili on 2026-11-30, 2026-12-02 and 2026-12-03.
+ * Salkim modifications by Erhan Bilgili on 2026-11-30, 2026-12-02, 2026-12-03 and 2026-12-25.
  *
  * Copyright 2024 NVIDIA Corporation
  *
@@ -172,11 +172,15 @@ void test_vkd3d_dxvk_cmdbuf_interop(void)
 void test_cpu_visible_vidmem_heap(void)
 {
     static const UINT64 sizes[] = {64 * 1024, 4 * 1024 * 1024};
+    D3D12_FEATURE_DATA_D3D12_OPTIONS16 options = {0};
+    D3D12_HEAP_PROPERTIES properties[2] = {{0}};
     D3D12_HEAP_DESC desc = {0}, actual;
     ID3D12DXVKInteropDevice4 *interop;
     struct test_context context;
     ID3D12Heap *heap;
-    unsigned int i;
+    UINT64 memory, offset;
+    UINT32 types[ARRAY_SIZE(properties)];
+    unsigned int i, j;
     HRESULT hr;
 
     if (!init_test_context(&context, NULL))
@@ -189,26 +193,41 @@ void test_cpu_visible_vidmem_heap(void)
         return;
     }
 
-    desc.Properties.Type = D3D12_HEAP_TYPE_UPLOAD;
-    desc.Properties.CreationNodeMask = desc.Properties.VisibleNodeMask = 1;
+    ID3D12Device_CheckFeatureSupport(context.device, D3D12_FEATURE_D3D12_OPTIONS16, &options, sizeof(options));
+    properties[0].Type = D3D12_HEAP_TYPE_UPLOAD;
+    properties[0].CreationNodeMask = properties[0].VisibleNodeMask = 1;
+    properties[1] = ID3D12Device_GetCustomHeapProperties(context.device, 1, D3D12_HEAP_TYPE_UPLOAD);
     desc.Alignment = D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT;
     desc.Flags = D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS;
     for (i = 0; i < ARRAY_SIZE(sizes); ++i)
     {
         desc.SizeInBytes = sizes[i];
-        hr = ID3D12DXVKInteropDevice4_CreateCpuVisibleVidmemHeap(interop, &desc, &IID_ID3D12Heap, (void **)&heap);
-        ok(hr == S_OK, "Heap %u, hr %#x.\n", i, hr);
-        if (FAILED(hr))
-            continue;
+        for (j = 0; j < ARRAY_SIZE(properties); ++j)
+        {
+            types[j] = ~0u;
+            desc.Properties = properties[j];
+            hr = ID3D12DXVKInteropDevice4_CreateCpuVisibleVidmemHeap(interop, &desc, &IID_ID3D12Heap, (void **)&heap);
+            ok(hr == S_OK, "Heap %u, type %u, hr %#x.\n", i, j, (int)hr);
+            if (FAILED(hr))
+                continue;
 
-        actual = ID3D12Heap_GetDesc(heap);
-        ok(actual.Properties.Type == desc.Properties.Type && actual.SizeInBytes == desc.SizeInBytes &&
-                actual.Flags == desc.Flags, "Heap %u changed its description.\n", i);
-        ID3D12Heap_Release(heap);
+            actual = ID3D12Heap_GetDesc(heap);
+            ok(!memcmp(&actual.Properties, &properties[j], sizeof(actual.Properties)) &&
+                    actual.SizeInBytes == sizes[i] && actual.Flags == desc.Flags,
+                    "Heap %u, type %u changed its description.\n", i, j);
+
+            hr = ID3D12DXVKInteropDevice4_GetVulkanHeapInfo(interop, heap, &memory, &offset, &types[j]);
+            ok(hr == S_OK, "Heap %u, type %u, GetVulkanHeapInfo failed, hr %#x.\n", i, j, (int)hr);
+            ID3D12Heap_Release(heap);
+        }
+
+        if (options.GPUUploadHeapSupported && properties[1].CPUPageProperty == D3D12_CPU_PAGE_PROPERTY_WRITE_COMBINE)
+            ok(types[0] == types[1], "Heap %u uses memory type %u for UPLOAD and %u for CUSTOM.\n",
+                    i, types[0], types[1]);
     }
 
     hr = ID3D12DXVKInteropDevice4_CreateCpuVisibleVidmemHeap(interop, NULL, &IID_ID3D12Heap, (void **)&heap);
-    ok(hr == E_INVALIDARG && !heap, "Invalid description, hr %#x.\n", hr);
+    ok(hr == E_INVALIDARG && !heap, "Invalid description, hr %#x.\n", (int)hr);
     ID3D12DXVKInteropDevice4_Release(interop);
     destroy_test_context(&context);
 }

@@ -1,5 +1,5 @@
 /*
- * Salkim modifications by Erhan Bilgili on 2026-11-03, 2026-11-28 and 2026-12-02.
+ * Salkim modifications by Erhan Bilgili on 2026-11-03, 2026-11-28, 2026-12-02 and 2026-12-25.
  *
  * Copyright 2021 Philip Rebohle for Valve Corporation
  *
@@ -832,7 +832,8 @@ static HRESULT vkd3d_select_memory_flags(struct d3d12_device *device,
 
                     if (VKD3D_CONFIG_FLAG_IS_SET(FORCE_HOST_CACHED))
                         *type_flags |= VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
-                    else if (heap_properties->MemoryPoolPreference == D3D12_MEMORY_POOL_L1)
+                    else if (heap_properties->MemoryPoolPreference == D3D12_MEMORY_POOL_L1 ||
+                            (info->flags & VKD3D_ALLOCATION_FLAG_PREFER_DEVICE_LOCAL_UPLOAD))
                         *type_flags |= VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
                     break;
                 case D3D12_CPU_PAGE_PROPERTY_NOT_AVAILABLE:

@@ -1,5 +1,5 @@
 /*
- * Salkim modifications by Erhan Bilgili on 2026-12-02.
+ * Salkim modifications by Erhan Bilgili on 2026-12-02 and 2026-12-25.
  *
  * Copyright 2016 Józef Kucia for CodeWeavers
  * Copyright 2019 Conor McCarthy for CodeWeavers
@@ -301,6 +301,14 @@ static HRESULT validate_heap_desc(struct d3d12_device *device, const D3D12_HEAP_
     return S_OK;
 }
 
+static bool is_upload_heap(const D3D12_HEAP_PROPERTIES *properties)
+{
+    return properties->Type == D3D12_HEAP_TYPE_UPLOAD ||
+            (properties->Type == D3D12_HEAP_TYPE_CUSTOM &&
+                    properties->CPUPageProperty == D3D12_CPU_PAGE_PROPERTY_WRITE_COMBINE &&
+                    properties->MemoryPoolPreference == D3D12_MEMORY_POOL_L0);
+}
+
 static HRESULT d3d12_heap_init(struct d3d12_heap *heap, struct d3d12_device *device,
         const D3D12_HEAP_DESC *desc, void *host_address, bool prefer_device_local)
 {
@@ -338,9 +346,10 @@ static HRESULT d3d12_heap_init(struct d3d12_heap *heap, struct d3d12_device *dev
         alloc_info.extra_allocation_flags = VKD3D_ALLOCATION_FLAG_ALLOW_IMAGE_SUBALLOCATION;
     }
 
-    if (prefer_device_local && desc->Properties.Type == D3D12_HEAP_TYPE_UPLOAD &&
+    if (prefer_device_local && is_upload_heap(&desc->Properties) &&
             !(desc->Flags & D3D12_HEAP_FLAG_SHARED_CROSS_ADAPTER) &&
-            !VKD3D_CONFIG_FLAG_IS_SET(NO_GPU_UPLOAD_HEAP) && !VKD3D_CONFIG_FLAG_IS_SET(FORCE_HOST_CACHED))
+            !VKD3D_CONFIG_FLAG_IS_SET(NO_UPLOAD_HVV) && !VKD3D_CONFIG_FLAG_IS_SET(NO_GPU_UPLOAD_HEAP) &&
+            !VKD3D_CONFIG_FLAG_IS_SET(FORCE_HOST_CACHED))
         alloc_info.extra_allocation_flags |= VKD3D_ALLOCATION_FLAG_PREFER_DEVICE_LOCAL_UPLOAD;
 
     if (!(alloc_info.heap_desc.Flags & D3D12_HEAP_FLAG_DENY_BUFFERS))
