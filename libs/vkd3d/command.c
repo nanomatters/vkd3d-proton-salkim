@@ -86,6 +86,7 @@ static void d3d12_command_list_decay_optimal_dsv_resource(struct d3d12_command_l
         const struct d3d12_resource *resource, uint32_t plane_optimal_mask,
         struct d3d12_command_list_barrier_batch *batch);
 static void d3d12_command_list_end_transfer_batch(struct d3d12_command_list *list, bool resolve_shader_resource_barrier);
+static void d3d12_command_list_end_transfer_batch_for_stages(struct d3d12_command_list *list, VkPipelineStageFlags2 stages);
 static void d3d12_command_list_end_transfer_batch_if_trivial(struct d3d12_command_list *list);
 static void d3d12_command_list_end_wbi_batch(struct d3d12_command_list *list);
 static inline void d3d12_command_list_ensure_transfer_batch(struct d3d12_command_list *list, enum vkd3d_batch_type type);
@@ -9567,7 +9568,7 @@ static void STDMETHODCALLTYPE d3d12_command_list_Dispatch(d3d12_command_list_ifa
             return;
     }
 
-    d3d12_command_list_end_transfer_batch(list, true);
+    d3d12_command_list_end_transfer_batch_for_stages(list, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT);
 
     if (!d3d12_command_list_update_compute_state(list))
     {
@@ -11681,7 +11682,7 @@ static void d3d12_command_list_begin_transfer(struct d3d12_command_list *list)
     }
 }
 
-static void d3d12_command_list_end_transfer_batch(struct d3d12_command_list *list, bool resolve_shader_resource_barrier)
+static void d3d12_command_list_end_transfer_batch_for_stages(struct d3d12_command_list *list, VkPipelineStageFlags2 stages)
 {
     struct d3d12_command_list_barrier_batch barriers;
     bool has_waw_skip = false;
@@ -11689,7 +11690,7 @@ static void d3d12_command_list_end_transfer_batch(struct d3d12_command_list *lis
     size_t i;
 
     if (list->transfer_batch.batch_type != VKD3D_BATCH_TYPE_NONE ||
-        (resolve_shader_resource_barrier && list->transfer_batch.read_after_write_hazard_stages))
+        (stages && list->transfer_batch.read_after_write_hazard_stages))
         d3d12_command_list_check_end_of_command_list_cleanup(list);
 
     switch (list->transfer_batch.batch_type)
@@ -11769,7 +11770,7 @@ static void d3d12_command_list_end_transfer_batch(struct d3d12_command_list *lis
 
     list->transfer_batch.batch_type = VKD3D_BATCH_TYPE_NONE;
 
-    if (resolve_shader_resource_barrier && list->transfer_batch.read_after_write_hazard_stages)
+    if (stages && list->transfer_batch.read_after_write_hazard_stages)
     {
         const struct vkd3d_vk_device_procs *vk_procs = &list->device->vk_procs;
         VkMemoryBarrier2 vk_memory_barrier;
@@ -11798,14 +11799,13 @@ static void d3d12_command_list_end_transfer_batch(struct d3d12_command_list *lis
         VKD3D_BREADCRUMB_COMMAND(BARRIER);
     }
 
-    if (resolve_shader_resource_barrier)
-    {
-        /* When this is true, there is upcoming execution which might access shader resources.
-         * Flag that this needs to be synchronized.
-         * TODO: We could be a little smarter here and only "unidle" the exact stages used,
-         * but that gets rather annoying to juggle. */
-        list->transfer_batch.shader_resource_execution_stages_are_idle = VK_PIPELINE_STAGE_NONE;
-    }
+    /* A dispatch cannot introduce new reads in the graphics stages. */
+    list->transfer_batch.shader_resource_execution_stages_are_idle &= ~stages;
+}
+
+static void d3d12_command_list_end_transfer_batch(struct d3d12_command_list *list, bool resolve_shader_resource_barrier)
+{
+    d3d12_command_list_end_transfer_batch_for_stages(list, resolve_shader_resource_barrier ? UINT64_MAX : 0);
 }
 
 static void d3d12_command_list_end_wbi_batch(struct d3d12_command_list *list)
