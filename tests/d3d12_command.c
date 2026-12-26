@@ -1889,6 +1889,17 @@ void test_execute_indirect_multi_dispatch_root_constants(void)
 
 void test_execute_indirect_multi_dispatch(void)
 {
+    static const struct
+    {
+        unsigned int max_count, argument_offset, count_offset;
+    }
+    invalid_offsets[] =
+    {
+        {255, 2, 0},
+        {255, 0, 2},
+        {256, 2, 0},
+        {256, 0, 2},
+    };
     static const unsigned int counts[] = {257, 0, 1, 127, 255, 256, ~0u};
     const unsigned int max_indirect_count = 5;
     ID3D12Resource *count_upload, *count_buffer, *dispatches;
@@ -2055,6 +2066,29 @@ void test_execute_indirect_multi_dispatch(void)
     }
 
     release_resource_readback(&rb);
+
+    /* A failed Close prevents reuse of the command list. */
+    for (test_index = 0; test_index < ARRAY_SIZE(invalid_offsets); ++test_index)
+    {
+        ID3D12GraphicsCommandList *list;
+
+        hr = ID3D12Device_CreateCommandList(context.device, 0, ID3D12GraphicsCommandList_GetType(context.list),
+                context.allocator, context.pipeline_state, &IID_ID3D12GraphicsCommandList, (void **)&list);
+        ok(hr == S_OK, "Failed to create command list, hr %#x.\n", (int)hr);
+        if (FAILED(hr))
+            break;
+
+        transition_resource_state(list, output, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        ID3D12GraphicsCommandList_SetComputeRootSignature(list, context.root_signature);
+        ID3D12GraphicsCommandList_SetComputeRootUnorderedAccessView(list, 0, ID3D12Resource_GetGPUVirtualAddress(output));
+        ID3D12GraphicsCommandList_ExecuteIndirect(list, signature, invalid_offsets[test_index].max_count,
+                dispatches, invalid_offsets[test_index].argument_offset,
+                count_upload, invalid_offsets[test_index].count_offset);
+        hr = ID3D12GraphicsCommandList_Close(list);
+        ok(hr == E_INVALIDARG, "Invalid offset test %u: got hr %#x.\n", test_index, (int)hr);
+        ID3D12GraphicsCommandList_Release(list);
+    }
+
     ID3D12Resource_Release(count_buffer);
     ID3D12Resource_Release(count_upload);
     ID3D12Resource_Release(dispatches);

@@ -19262,6 +19262,13 @@ static void STDMETHODCALLTYPE d3d12_command_list_ExecuteIndirect(d3d12_command_l
     if (!max_command_count)
         return;
 
+    if ((arg_buffer_offset & 3) || (count_buffer && (count_buffer_offset & 3)))
+    {
+        d3d12_command_list_mark_as_invalid(list, "Unaligned ExecuteIndirect offsets: argument %#"PRIx64
+                ", count %#"PRIx64".\n", arg_buffer_offset, count_buffer_offset);
+        return;
+    }
+
     if ((count_buffer || list->predication.fallback_enabled) && !list->device->device_info.vulkan_1_2_features.drawIndirectCount)
     {
         FIXME("Count buffers not supported by Vulkan implementation.\n");
