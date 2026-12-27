@@ -303,6 +303,7 @@ decl_test(test_update_tile_mappings);
 decl_test(test_update_tile_mappings_remap_vmem);
 decl_test(test_update_tile_mappings_remap_smem);
 decl_test(test_sampler_border_color);
+decl_test(test_static_sampler_heap_switch);
 decl_test(test_copy_tiles);
 decl_test(test_buffer_feedback_instructions_sm51);
 decl_test(test_buffer_feedback_instructions_dxil);

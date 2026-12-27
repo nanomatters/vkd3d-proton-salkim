@@ -100,7 +100,11 @@ struct vkd3d_pipeline_bindings
     unsigned int dirty_flags;
 };
 struct vkd3d_vk_device_procs { unsigned int unused; };
-struct mock_device { struct vkd3d_vk_device_procs vk_procs; };
+struct mock_device
+{
+    struct vkd3d_vk_device_procs vk_procs;
+    struct { void *fallback_heap; } sampler_state;
+};
 struct d3d12_command_list
 {
     struct mock_device *device;
@@ -166,6 +170,7 @@ static const struct d3d12_bind_point_layout *d3d12_root_signature_get_layout(
 }
 #define vk_bind_point_from_pipeline_type(type) (type)
 #define d3d12_command_list_update_descriptor_heaps(...) ((void)0)
+#define d3d12_command_list_update_global_descriptor_heap(...) ((void)0)
 #define d3d12_command_list_update_static_samplers(...) ((void)0)
 #define d3d12_command_list_update_hoisted_descriptors(...) ((void)0)
 #define d3d12_command_list_update_root_constants(...) ((void)0)

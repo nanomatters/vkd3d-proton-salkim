@@ -7144,14 +7144,29 @@ bool d3d12_command_list_reset_query(struct d3d12_command_list *list,
     return true;
 }
 
+static void d3d12_command_list_set_sampler_heap(struct d3d12_command_list *list, struct d3d12_descriptor_heap *heap)
+{
+    list->descriptor_heap.buffers.sampler.heap = heap;
+    if (!heap)
+        heap = list->device->sampler_state.fallback_heap;
+    if (heap)
+    {
+        list->descriptor_heap.buffers.sampler.va = heap->descriptor_buffer.va;
+        list->descriptor_heap.buffers.sampler.size = heap->descriptor_buffer.size;
+        list->descriptor_heap.buffers.sampler.reserved_offset = heap->descriptor_buffer.reserved_offset;
+    }
+}
+
 static void d3d12_command_list_init_default_descriptor_buffers(struct d3d12_command_list *list)
 {
     if (d3d12_device_use_descriptor_heap(list->device))
     {
-        /* By default, don't bind descriptor heap unless it's actually needed.
-         * Drivers are able to inherit across command buffer boundary if they have a design
-         * that cares about it. */
-        list->descriptor_heap.buffers.dirty_mask = 0;
+        /* Static samplers can be used before the first SetDescriptorHeaps. */
+        if (list->device->sampler_state.fallback_heap)
+        {
+            d3d12_command_list_set_sampler_heap(list, NULL);
+            list->descriptor_heap.buffers.dirty_mask = VKD3D_DESCRIPTOR_HEAP_DIRTY_SAMPLER;
+        }
     }
     else if (d3d12_device_uses_descriptor_buffers(list->device))
     {
@@ -7937,8 +7952,8 @@ void d3d12_command_list_update_global_descriptor_heap(struct d3d12_command_list 
             resource_heap_info.heapRange.address = list->descriptor_heap.buffers.sampler.va;
             resource_heap_info.heapRange.size = list->descriptor_heap.buffers.sampler.size;
             resource_heap_info.reservedRangeOffset = list->descriptor_heap.buffers.sampler.reserved_offset;
-            resource_heap_info.reservedRangeSize =
-                    list->device->device_info.descriptor_heap_properties.minSamplerHeapReservedRangeWithEmbedded;
+            resource_heap_info.reservedRangeSize = resource_heap_info.heapRange.size -
+                    resource_heap_info.reservedRangeOffset;
             VK_CALL(vkCmdBindSamplerHeapEXT(list->cmd.vk_command_buffer, &resource_heap_info));
         }
 
@@ -8352,7 +8367,12 @@ static bool d3d12_command_list_update_descriptors(struct d3d12_command_list *lis
     VkPipelineLayout layout;
 
     if (!rs)
+    {
+        /* DXR can have local static samplers without a global root signature. */
+        if (list->device->sampler_state.fallback_heap)
+            d3d12_command_list_update_global_descriptor_heap(list);
         return true;
+    }
 
     bind_point_layout = d3d12_root_signature_get_layout(rs, list->active_pipeline_type);
     layout = bind_point_layout->vk_pipeline_layout;
@@ -14665,7 +14685,7 @@ static void d3d12_command_list_clear_descriptor_table_offsets(struct d3d12_comma
 static void d3d12_command_list_set_descriptor_heaps(struct d3d12_command_list *list,
         unsigned int heap_count, ID3D12DescriptorHeap *const *heaps)
 {
-    struct d3d12_descriptor_heap *current_resource_heap;
+    struct d3d12_descriptor_heap *current_resource_heap, *sampler_heap = NULL;
     VkDeviceAddress current_resource_va, current_sampler_va;
     unsigned int i;
 
@@ -14674,7 +14694,6 @@ static void d3d12_command_list_set_descriptor_heaps(struct d3d12_command_list *l
     current_sampler_va = list->descriptor_heap.buffers.sampler.va;
 
     list->descriptor_heap.buffers.resource.heap = NULL;
-    list->descriptor_heap.buffers.sampler.heap = NULL;
 
     for (i = 0; i < heap_count; i++)
     {
@@ -14698,13 +14717,9 @@ static void d3d12_command_list_set_descriptor_heaps(struct d3d12_command_list *l
             }
         }
         else if (heap->desc.Type == D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER)
-        {
-            list->descriptor_heap.buffers.sampler.va = heap->descriptor_buffer.va;
-            list->descriptor_heap.buffers.sampler.size = heap->descriptor_buffer.size;
-            list->descriptor_heap.buffers.sampler.reserved_offset = heap->descriptor_buffer.reserved_offset;
-            list->descriptor_heap.buffers.sampler.heap = heap;
-        }
+            sampler_heap = heap;
     }
+    d3d12_command_list_set_sampler_heap(list, sampler_heap);
 
     if (current_resource_va == list->descriptor_heap.buffers.resource.va &&
             current_sampler_va == list->descriptor_heap.buffers.sampler.va)
@@ -20147,11 +20162,15 @@ static void d3d12_command_list_decode_sampler_feedback(struct d3d12_command_list
         dst_buffer_view_desc.buffer = dst->res.vk_buffer;
         dst_buffer_view_desc.usage = VK_BUFFER_USAGE_STORAGE_TEXEL_BUFFER_BIT;
 
-        src_index = d3d12_command_list_allocate_meta_image_view(list,
-                &src_view_desc, d3d12_resource_pick_layout(src, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL));
-        dst_index = d3d12_command_list_allocate_meta_buffer_view(list,
-                dst->res.va, dst_buffer_view_desc.size, VK_FORMAT_R8_UINT,
-                VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER);
+        /* Fixed static samplers leave no space for an embedded gather sampler. */
+        if (!d3d12_device_use_fixed_static_samplers(list->device))
+        {
+            src_index = d3d12_command_list_allocate_meta_image_view(list,
+                    &src_view_desc, d3d12_resource_pick_layout(src, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL));
+            dst_index = d3d12_command_list_allocate_meta_buffer_view(list,
+                    dst->res.va, dst_buffer_view_desc.size, VK_FORMAT_R8_UINT,
+                    VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER);
+        }
         use_heap = src_index != UINT32_MAX && dst_index != UINT32_MAX;
 
         vkd3d_meta_get_sampler_feedback_resolve_pipeline(&list->device->meta_ops,
@@ -20366,8 +20385,9 @@ static void d3d12_command_list_decode_sampler_feedback(struct d3d12_command_list
                 src_view = NULL;
             }
 
-            src_index = d3d12_command_list_allocate_meta_image_view(list, &src_view_desc,
-                    d3d12_resource_pick_layout(src, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL));
+            if (!d3d12_device_use_fixed_static_samplers(list->device))
+                src_index = d3d12_command_list_allocate_meta_image_view(list, &src_view_desc,
+                        d3d12_resource_pick_layout(src, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL));
             use_heap = src_index != UINT32_MAX;
 
             vkd3d_meta_get_sampler_feedback_resolve_pipeline(&list->device->meta_ops,

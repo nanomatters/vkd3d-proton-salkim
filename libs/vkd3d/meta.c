@@ -159,6 +159,9 @@ static void vkd3d_meta_init_heap_mappings(struct d3d12_device *device, struct vk
         info->mapping[i].sourceData.pushIndex.heapIndexStride = device->bindless_state.cbv_srv_uav_size;
     }
 
+    if (d3d12_device_use_fixed_static_samplers(device))
+        return;
+
     /* TODO: Evaluate later if we can get rid of this and rely on fetches instead.
      * It's currently used by sampler feedback decode with some gather4s,
      * which is not impossible to replace with plain fetches if we must. */
@@ -2451,6 +2454,9 @@ static HRESULT vkd3d_sampler_feedback_ops_init(struct vkd3d_sampler_feedback_res
 
     for (i = 0; i < ARRAY_SIZE(pipelines); i++)
     {
+        if (use_heap && !pipelines[i].is_encode && d3d12_device_use_fixed_static_samplers(device))
+            continue;
+
         if (pipelines[i].is_compute)
         {
             vk_layout = pipelines[i].is_encode ?

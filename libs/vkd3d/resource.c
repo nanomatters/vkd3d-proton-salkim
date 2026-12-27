@@ -1691,22 +1691,151 @@ static uint32_t vkd3d_sampler_entry_hash(const void *key)
     return hash;
 }
 
+static bool vkd3d_static_sampler_equal(const D3D12_STATIC_SAMPLER_DESC1 *a, const D3D12_STATIC_SAMPLER_DESC1 *b)
+{
+    return a->Filter == b->Filter &&
+            a->AddressU == b->AddressU &&
+            a->AddressV == b->AddressV &&
+            a->AddressW == b->AddressW &&
+            a->MipLODBias == b->MipLODBias &&
+            a->MaxAnisotropy == b->MaxAnisotropy &&
+            a->ComparisonFunc == b->ComparisonFunc &&
+            a->BorderColor == b->BorderColor &&
+            a->MinLOD == b->MinLOD &&
+            a->MaxLOD == b->MaxLOD &&
+            a->Flags == b->Flags;
+}
+
 static bool vkd3d_sampler_entry_compare(const void *key, const struct hash_map_entry *entry)
 {
     const struct vkd3d_sampler_entry *e = (const struct vkd3d_sampler_entry*) entry;
     const struct vkd3d_sampler_key *k = key;
 
-    return k->desc.Filter == e->desc.Filter &&
-            k->desc.AddressU == e->desc.AddressU &&
-            k->desc.AddressV == e->desc.AddressV &&
-            k->desc.AddressW == e->desc.AddressW &&
-            k->desc.MipLODBias == e->desc.MipLODBias &&
-            k->desc.MaxAnisotropy == e->desc.MaxAnisotropy &&
-            k->desc.ComparisonFunc == e->desc.ComparisonFunc &&
-            k->desc.BorderColor == e->desc.BorderColor &&
-            k->desc.MinLOD == e->desc.MinLOD &&
-            k->desc.MaxLOD == e->desc.MaxLOD &&
-            k->desc.Flags == e->desc.Flags;
+    return vkd3d_static_sampler_equal(&k->desc, &e->desc);
+}
+
+struct vkd3d_static_sampler_slot
+{
+    D3D12_STATIC_SAMPLER_DESC1 desc;
+    unsigned int refcount;
+};
+
+static HRESULT d3d12_descriptor_heap_create_descriptor_heap(struct d3d12_descriptor_heap *descriptor_heap);
+static void d3d12_descriptor_heap_free_buffer(struct d3d12_descriptor_heap *heap);
+
+static HRESULT vkd3d_sampler_state_init_slots(struct vkd3d_sampler_state *state, struct d3d12_device *device)
+{
+    unsigned int stride = device->bindless_state.sampler_size;
+    struct d3d12_descriptor_heap *heap;
+    HRESULT hr;
+
+    list_init(&state->sampler_heaps);
+    if (!(state->slots = vkd3d_calloc(VKD3D_MAX_STATIC_SAMPLERS, sizeof(*state->slots))))
+        return E_OUTOFMEMORY;
+
+    /* Keep a CPU copy. Reading a write-combined heap on every heap creation is expensive. */
+    if (!(state->descriptors = vkd3d_malloc_aligned((VKD3D_MAX_STATIC_SAMPLERS + 1) * stride, stride)))
+        return E_OUTOFMEMORY;
+
+    /* A root signature can use static samplers without an application sampler heap.
+     * Allocate only the backing store to avoid a device reference cycle. */
+    if (!(heap = vkd3d_malloc_aligned(sizeof(*heap), D3D12_DESC_ALIGNMENT)))
+        return E_OUTOFMEMORY;
+    memset(heap, 0, sizeof(*heap));
+    heap->device = device;
+    heap->desc.Type = D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER;
+    heap->desc.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
+    heap->desc.NumDescriptors = VKD3D_MIN_SAMPLER_DESCRIPTOR_COUNT;
+    if (FAILED(hr = d3d12_descriptor_heap_create_descriptor_heap(heap)))
+    {
+        d3d12_descriptor_heap_free_buffer(heap);
+        vkd3d_free_aligned(heap);
+        return hr;
+    }
+    state->fallback_heap = heap;
+    return S_OK;
+}
+
+static HRESULT vkd3d_sampler_state_acquire_slot(struct d3d12_device *device,
+        const D3D12_STATIC_SAMPLER_DESC1 *desc, uint32_t *offset)
+{
+    struct vkd3d_sampler_state *state = &device->sampler_state;
+    const struct vkd3d_vk_device_procs *vk_procs = &device->vk_procs;
+    unsigned int i, slot = state->slot_count, stride = device->bindless_state.sampler_size;
+    struct d3d12_root_signature_static_sampler_vk_desc info;
+    struct d3d12_descriptor_heap *heap;
+    VkHostAddressRangeEXT range;
+    VkResult vr;
+
+    /* Prefer a matching cached descriptor, even when its last signature was released. */
+    for (i = 0; i < state->slot_count; i++)
+    {
+        if (vkd3d_static_sampler_equal(&state->slots[i].desc, desc))
+        {
+            state->slots[i].refcount++;
+            *offset = (VKD3D_MIN_SAMPLER_DESCRIPTOR_COUNT + i) * stride;
+            return S_OK;
+        }
+        if (!state->slots[i].refcount && slot == state->slot_count)
+            slot = i;
+    }
+    if (slot == VKD3D_MAX_STATIC_SAMPLERS)
+        return E_OUTOFMEMORY;
+
+    d3d12_setup_static_sampler_info(device, desc, &info);
+    /* Do not overwrite a cached descriptor if encoding the replacement fails. */
+    range.address = state->descriptors + VKD3D_MAX_STATIC_SAMPLERS * stride;
+    range.size = stride;
+    if ((vr = VK_CALL(vkWriteSamplerDescriptorsEXT(device->vk_device, 1, &info.desc, &range))) < 0)
+        return hresult_from_vk_result(vr);
+
+    memcpy(state->descriptors + slot * stride, range.address, stride);
+    state->slots[slot].desc = *desc;
+    state->slots[slot].refcount = 1;
+    state->slot_count = max(state->slot_count, slot + 1);
+    *offset = (VKD3D_MIN_SAMPLER_DESCRIPTOR_COUNT + slot) * stride;
+
+    /* The offset is baked into the pipeline, so it must work in every live heap. */
+    LIST_FOR_EACH_ENTRY(heap, &state->sampler_heaps, struct d3d12_descriptor_heap, sampler_heap_entry)
+        memcpy(heap->descriptor_buffer.host_allocation + *offset, range.address, stride);
+    return S_OK;
+}
+
+HRESULT vkd3d_sampler_state_acquire_slots(struct d3d12_root_signature *signature,
+        const D3D12_STATIC_SAMPLER_DESC1 *samplers)
+{
+    struct vkd3d_sampler_state *state = &signature->device->sampler_state;
+    HRESULT hr = S_OK;
+    unsigned int i;
+
+    if (!(signature->heap.static_sampler_offsets = vkd3d_calloc(signature->static_sampler_count,
+            sizeof(*signature->heap.static_sampler_offsets))))
+        return E_OUTOFMEMORY;
+
+    pthread_mutex_lock(&state->mutex);
+    for (i = 0; i < signature->static_sampler_count; i++)
+        if (FAILED(hr = vkd3d_sampler_state_acquire_slot(signature->device, &samplers[i],
+                &signature->heap.static_sampler_offsets[i])))
+            break;
+    pthread_mutex_unlock(&state->mutex);
+    return hr;
+}
+
+void vkd3d_sampler_state_release_slots(struct d3d12_root_signature *signature)
+{
+    struct vkd3d_sampler_state *state = &signature->device->sampler_state;
+    unsigned int i, slot;
+
+    pthread_mutex_lock(&state->mutex);
+    for (i = 0; i < signature->static_sampler_count && signature->heap.static_sampler_offsets[i]; i++)
+    {
+        slot = (signature->heap.static_sampler_offsets[i] >> signature->device->bindless_state.sampler_size_log2)
+                - VKD3D_MIN_SAMPLER_DESCRIPTOR_COUNT;
+        assert(slot < state->slot_count && state->slots[slot].refcount);
+        state->slots[slot].refcount--;
+    }
+    pthread_mutex_unlock(&state->mutex);
+    vkd3d_free(signature->heap.static_sampler_offsets);
 }
 
 HRESULT vkd3d_sampler_state_init(struct vkd3d_sampler_state *state,
@@ -1720,6 +1849,16 @@ HRESULT vkd3d_sampler_state_init(struct vkd3d_sampler_state *state,
         return hresult_from_errno(rc);
 
     hash_map_init(&state->map, &vkd3d_sampler_entry_hash, &vkd3d_sampler_entry_compare, sizeof(struct vkd3d_sampler_entry));
+
+    if (d3d12_device_use_fixed_static_samplers(device))
+    {
+        HRESULT hr;
+        if (FAILED(hr = vkd3d_sampler_state_init_slots(state, device)))
+        {
+            vkd3d_sampler_state_cleanup(state, device);
+            return hr;
+        }
+    }
 
     if (d3d12_device_use_descriptor_heap(device))
     {
@@ -1751,6 +1890,13 @@ void vkd3d_sampler_state_cleanup(struct vkd3d_sampler_state *state,
 
     hash_map_free(&state->map);
 
+    if (state->fallback_heap)
+    {
+        d3d12_descriptor_heap_free_buffer(state->fallback_heap);
+        vkd3d_free_aligned(state->fallback_heap);
+    }
+    vkd3d_free_aligned(state->descriptors);
+    vkd3d_free(state->slots);
     vkd3d_free(state->border_colors);
     pthread_mutex_destroy(&state->mutex);
 }
@@ -9225,10 +9371,6 @@ static HRESULT d3d12_descriptor_heap_create_descriptor_heap(struct d3d12_descrip
 
     descriptor_count = descriptor_heap->desc.NumDescriptors;
 
-    /* Sampler heap layout is trivial:
-     * Lower 2k bank for samplers.
-     * Upper 2k bank for reserved embedded. */
-
     /* Shader visible resource heap is a bit more complex:
      * - Redzone of up to 4 SSBOs. Stores SSBO pointing to own heap.
      * - N descriptors. (heapOffset is used in root signature to shift out of redzone)
@@ -9295,9 +9437,22 @@ static HRESULT d3d12_descriptor_heap_create_descriptor_heap(struct d3d12_descrip
 
         if (descriptor_heap->desc.Flags & D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE)
         {
-            alloc_size = align64(alloc_size, device->device_info.descriptor_heap_properties.samplerHeapAlignment);
-            descriptor_heap->descriptor_buffer.reserved_offset = alloc_size;
-            alloc_size += device->device_info.descriptor_heap_properties.minSamplerHeapReservedRangeWithEmbedded;
+            if (d3d12_device_use_fixed_static_samplers(device))
+            {
+                if (descriptor_count > VKD3D_MIN_SAMPLER_DESCRIPTOR_COUNT)
+                    return E_INVALIDARG;
+                /* Keep the same static offsets even for small application heaps. */
+                alloc_size = (VKD3D_MIN_SAMPLER_DESCRIPTOR_COUNT + VKD3D_MAX_STATIC_SAMPLERS) *
+                        device->bindless_state.sampler_size;
+                descriptor_heap->descriptor_buffer.reserved_offset = alloc_size;
+                alloc_size += device->device_info.descriptor_heap_properties.minSamplerHeapReservedRange;
+            }
+            else
+            {
+                alloc_size = align64(alloc_size, device->device_info.descriptor_heap_properties.samplerHeapAlignment);
+                descriptor_heap->descriptor_buffer.reserved_offset = alloc_size;
+                alloc_size += device->device_info.descriptor_heap_properties.minSamplerHeapReservedRangeWithEmbedded;
+            }
         }
     }
 
@@ -9351,6 +9506,19 @@ static HRESULT d3d12_descriptor_heap_create_descriptor_heap(struct d3d12_descrip
 
     descriptor_heap->descriptor_buffer.size = alloc_size;
 
+    if (d3d12_device_use_fixed_static_samplers(device) &&
+            descriptor_heap->desc.Type == D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER &&
+            (descriptor_heap->desc.Flags & D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE))
+    {
+        struct vkd3d_sampler_state *state = &device->sampler_state;
+        unsigned int stride = device->bindless_state.sampler_size;
+
+        pthread_mutex_lock(&state->mutex);
+        memcpy(descriptor_heap->descriptor_buffer.host_allocation + VKD3D_MIN_SAMPLER_DESCRIPTOR_COUNT * stride,
+                state->descriptors, state->slot_count * stride);
+        list_add_tail(&state->sampler_heaps, &descriptor_heap->sampler_heap_entry);
+        pthread_mutex_unlock(&state->mutex);
+    }
     return S_OK;
 }
 
@@ -10458,6 +10626,27 @@ HRESULT d3d12_descriptor_heap_create(struct d3d12_device *device,
     return S_OK;
 }
 
+static void d3d12_descriptor_heap_free_buffer(struct d3d12_descriptor_heap *descriptor_heap)
+{
+    struct d3d12_device *device = descriptor_heap->device;
+    const struct vkd3d_vk_device_procs *vk_procs = &device->vk_procs;
+
+    if (d3d12_device_use_fixed_static_samplers(device) &&
+            descriptor_heap->desc.Type == D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER &&
+            (descriptor_heap->desc.Flags & D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE) &&
+            descriptor_heap->descriptor_buffer.size)
+    {
+        pthread_mutex_lock(&device->sampler_state.mutex);
+        list_remove(&descriptor_heap->sampler_heap_entry);
+        pthread_mutex_unlock(&device->sampler_state.mutex);
+    }
+
+    VK_CALL(vkDestroyBuffer(device->vk_device, descriptor_heap->descriptor_buffer.vk_buffer, NULL));
+    if (!descriptor_heap->descriptor_buffer.device_allocation.vk_memory)
+        vkd3d_free_aligned(descriptor_heap->descriptor_buffer.host_allocation);
+    vkd3d_free_device_memory(device, &descriptor_heap->descriptor_buffer.device_allocation);
+}
+
 void d3d12_descriptor_heap_cleanup(struct d3d12_descriptor_heap *descriptor_heap)
 {
     const struct vkd3d_vk_device_procs *vk_procs = &descriptor_heap->device->vk_procs;
@@ -10483,10 +10672,7 @@ void d3d12_descriptor_heap_cleanup(struct d3d12_descriptor_heap *descriptor_heap
 
     VK_CALL(vkDestroyDescriptorPool(device->vk_device, descriptor_heap->vk_descriptor_pool, NULL));
 
-    if (!descriptor_heap->descriptor_buffer.device_allocation.vk_memory)
-        vkd3d_free_aligned(descriptor_heap->descriptor_buffer.host_allocation);
-    vkd3d_free_device_memory(device, &descriptor_heap->descriptor_buffer.device_allocation);
-    VK_CALL(vkDestroyBuffer(device->vk_device, descriptor_heap->descriptor_buffer.vk_buffer, NULL));
+    d3d12_descriptor_heap_free_buffer(descriptor_heap);
 
     if (d3d12_device_use_descriptor_heap(device))
     {

@@ -37,7 +37,8 @@ def generate(source):
     strings = (ROOT / "include/private/vkd3d_string.h").read_text()
     pieces = [PREFIX, config, "union vkd3d_config_flags vkd3d_config_flags;", TYPES]
     for name in ("vkd3d_pipeline_bindings_set_dirty_sets", "d3d12_command_list_clear_descriptor_table_offsets",
-                 "d3d12_command_list_set_descriptor_heaps", "d3d12_command_list_set_descriptor_heaps_buffers",
+                 "d3d12_command_list_set_sampler_heap", "d3d12_command_list_set_descriptor_heaps",
+                 "d3d12_command_list_set_descriptor_heaps_buffers",
                  "d3d12_command_list_set_descriptor_heaps_sets"):
         pieces.append(block(command, "static void " + name + "("))
     pieces.append(block(strings, "enum vkd3d_string_compare_mode", True))
@@ -90,7 +91,11 @@ struct vkd3d_bindless_state
 {
     struct { unsigned int set_count; struct { unsigned int heap_type; } set_info[3]; } legacy;
 };
-struct d3d12_device { struct vkd3d_bindless_state bindless_state; };
+struct d3d12_device
+{
+    struct vkd3d_bindless_state bindless_state;
+    struct { struct d3d12_descriptor_heap *fallback_heap; } sampler_state;
+};
 struct d3d12_root_signature
 {
     unsigned int descriptor_table_count;
@@ -323,6 +328,29 @@ static void check_application_override(void)
     cases++;
 }
 
+static void run_sampler_fallback(void)
+{
+    struct d3d12_descriptor_heap resource = make_heap(0, 1), sampler = make_heap(1, 2), fallback = make_heap(1, 3);
+    ID3D12DescriptorHeap *heaps[] = { &resource, &sampler };
+    struct d3d12_command_list list = { .device = &device };
+
+    device.sampler_state.fallback_heap = &fallback;
+    global_binds = 0;
+    d3d12_command_list_set_descriptor_heaps(&list, 1, heaps);
+    assert(!list.descriptor_heap.buffers.sampler.heap);
+    assert(list.descriptor_heap.buffers.sampler.va == fallback.descriptor_buffer.va);
+    d3d12_command_list_set_descriptor_heaps(&list, 2, heaps);
+    assert(list.descriptor_heap.buffers.sampler.heap == &sampler);
+    assert(list.descriptor_heap.buffers.sampler.va == sampler.descriptor_buffer.va);
+    d3d12_command_list_set_descriptor_heaps(&list, 1, heaps);
+    assert(!list.descriptor_heap.buffers.sampler.heap);
+    assert(list.descriptor_heap.buffers.sampler.va == fallback.descriptor_buffer.va);
+    d3d12_command_list_set_descriptor_heaps(&list, 1, heaps);
+    assert(global_binds == 3);
+    device.sampler_state.fallback_heap = NULL;
+    cases++;
+}
+
 int main(void)
 {
     unsigned int backend;
@@ -333,6 +361,7 @@ int main(void)
         run_root_cases(backend);
     }
     run_second_set_change();
+    run_sampler_fallback();
     check_application_override();
     printf("Descriptor heap rebind tests passed (%u cases).\n", cases);
     return 0;

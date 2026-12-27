@@ -4134,7 +4134,6 @@ static void d3d12_device_destroy(struct d3d12_device *device)
     vkd3d_private_store_destroy(&device->private_store);
 
     vkd3d_cleanup_format_info(device);
-    vkd3d_memory_info_cleanup(&device->memory_info, device);
     vkd3d_address_binding_tracker_cleanup(&device->address_binding_tracker, device);
     vkd3d_queue_timeline_trace_cleanup(&device->queue_timeline_trace);
     vkd3d_shader_debug_ring_cleanup(&device->debug_ring, device);
@@ -4161,6 +4160,7 @@ static void d3d12_device_destroy(struct d3d12_device *device)
     /* Tear down descriptor global info late, so we catch last minute faults after we drain the queues. */
     vkd3d_descriptor_debug_free_global_info(device->descriptor_qa_global_info, device);
     d3d12_device_cleanup_vendor_hacks(device);
+    vkd3d_memory_info_cleanup(&device->memory_info, device);
 
 #ifdef VKD3D_ENABLE_RENDERDOC
     if (vkd3d_renderdoc_active() && vkd3d_renderdoc_global_capture_enabled())
@@ -9476,6 +9476,7 @@ uint32_t d3d12_device_get_max_descriptor_heap_size(struct d3d12_device *device, 
 
         case D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER:
             if (d3d12_device_use_descriptor_heap(device) && device->memory_info.has_gpu_upload_heap &&
+                !d3d12_device_use_fixed_static_samplers(device) &&
                 !d3d12_descriptor_heap_require_padding_descriptors(device))
             {
                 /* Meta shaders need embedded samplers in some cases, so we cannot potentially expose the larger limits. */

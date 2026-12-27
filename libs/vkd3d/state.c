@@ -100,6 +100,8 @@ static void d3d12_root_signature_cleanup(struct d3d12_root_signature *root_signa
     vkd3d_free(root_signature->root_signature_blob);
     vkd3d_free(root_signature->heap.mappings);
     vkd3d_free(root_signature->heap.vk_static_samplers_desc);
+    if (root_signature->heap.static_sampler_offsets)
+        vkd3d_sampler_state_release_slots(root_signature);
 }
 
 void d3d12_root_signature_inc_ref(struct d3d12_root_signature *root_signature)
@@ -1430,10 +1432,55 @@ static HRESULT d3d12_root_signature_init_root_descriptors(struct d3d12_root_sign
     return hr;
 }
 
+static HRESULT d3d12_root_signature_init_heap_static_samplers(struct d3d12_root_signature *signature,
+        const D3D12_ROOT_SIGNATURE_DESC2 *desc, unsigned int set)
+{
+    VkDescriptorSetAndBindingMappingEXT *mapping;
+    unsigned int i;
+    HRESULT hr;
+
+    if (!vkd3d_array_reserve((void **)&signature->heap.mappings, &signature->heap.mappings_size,
+            signature->heap.mappings_count + desc->NumStaticSamplers, sizeof(*signature->heap.mappings)))
+        return E_OUTOFMEMORY;
+
+    if (d3d12_device_use_fixed_static_samplers(signature->device))
+    {
+        if (FAILED(hr = vkd3d_sampler_state_acquire_slots(signature, desc->pStaticSamplers)))
+            return hr;
+    }
+    else if (!(signature->heap.vk_static_samplers_desc = vkd3d_calloc(desc->NumStaticSamplers,
+            sizeof(*signature->heap.vk_static_samplers_desc))))
+        return E_OUTOFMEMORY;
+
+    for (i = 0; i < desc->NumStaticSamplers; i++)
+    {
+        mapping = &signature->heap.mappings[signature->heap.mappings_count++];
+        memset(mapping, 0, sizeof(*mapping));
+        mapping->sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_AND_BINDING_MAPPING_EXT;
+        mapping->descriptorSet = set;
+        mapping->firstBinding = i;
+        mapping->bindingCount = 1;
+        mapping->resourceMask = VK_SPIRV_RESOURCE_TYPE_SAMPLER_BIT_EXT;
+        mapping->source = VK_DESCRIPTOR_MAPPING_SOURCE_HEAP_WITH_CONSTANT_OFFSET_EXT;
+        if (signature->heap.static_sampler_offsets)
+        {
+            mapping->sourceData.constantOffset.heapOffset = signature->heap.static_sampler_offsets[i];
+            mapping->sourceData.constantOffset.heapArrayStride = signature->device->bindless_state.sampler_size;
+        }
+        else
+        {
+            d3d12_setup_static_sampler_info(signature->device, &desc->pStaticSamplers[i],
+                    &signature->heap.vk_static_samplers_desc[i]);
+            mapping->sourceData.constantOffset.pEmbeddedSampler = &signature->heap.vk_static_samplers_desc[i].desc;
+        }
+    }
+
+    return S_OK;
+}
+
 static HRESULT d3d12_root_signature_init_local_static_samplers(struct d3d12_root_signature *root_signature,
         const D3D12_ROOT_SIGNATURE_DESC2 *desc, struct vkd3d_descriptor_set_context *context)
 {
-    VkDescriptorSetAndBindingMappingEXT *vk_mapping;
     struct vkd3d_shader_resource_binding *binding;
     unsigned int i;
     HRESULT hr;
@@ -1449,15 +1496,8 @@ static HRESULT d3d12_root_signature_init_local_static_samplers(struct d3d12_root
         context->vk_set = VKD3D_SHADER_STATIC_LOCAL_SAMPLERS_VIRTUAL_DESCRIPTOR_SET;
         context->vk_binding = 0;
 
-        if (!vkd3d_array_reserve((void **)&root_signature->heap.mappings, &root_signature->heap.mappings_size,
-                root_signature->heap.mappings_count + desc->NumStaticSamplers,
-                sizeof(*root_signature->heap.mappings)))
-            return E_OUTOFMEMORY;
-
-        root_signature->heap.vk_static_samplers_desc = vkd3d_calloc(
-            desc->NumStaticSamplers, sizeof(*root_signature->heap.vk_static_samplers_desc));
-        if (!root_signature->heap.vk_static_samplers_desc)
-            return E_OUTOFMEMORY;
+        if (FAILED(hr = d3d12_root_signature_init_heap_static_samplers(root_signature, desc, context->vk_set)))
+            return hr;
     }
 
     for (i = 0; i < desc->NumStaticSamplers; i++)
@@ -1466,19 +1506,6 @@ static HRESULT d3d12_root_signature_init_local_static_samplers(struct d3d12_root
 
         if (heap)
         {
-            d3d12_setup_static_sampler_info(root_signature->device, s,
-                    &root_signature->heap.vk_static_samplers_desc[i]);
-
-            vk_mapping = &root_signature->heap.mappings[root_signature->heap.mappings_count++];
-            memset(vk_mapping, 0, sizeof(*vk_mapping));
-            vk_mapping->sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_AND_BINDING_MAPPING_EXT;
-            vk_mapping->descriptorSet = context->vk_set;
-            vk_mapping->firstBinding = context->vk_binding;
-            vk_mapping->bindingCount = 1;
-            vk_mapping->resourceMask = VK_SPIRV_RESOURCE_TYPE_SAMPLER_BIT_EXT;
-            vk_mapping->source = VK_DESCRIPTOR_MAPPING_SOURCE_HEAP_WITH_CONSTANT_OFFSET_EXT;
-            vk_mapping->sourceData.constantOffset.pEmbeddedSampler = &root_signature->heap.vk_static_samplers_desc[i].desc;
-
             binding = &root_signature->bindings[context->binding_index];
             binding->type = VKD3D_SHADER_DESCRIPTOR_TYPE_SAMPLER;
             binding->register_space = s->RegisterSpace;
@@ -1516,7 +1543,6 @@ static HRESULT d3d12_root_signature_init_static_samplers(struct d3d12_root_signa
 {
     bool heap = d3d12_device_use_descriptor_heap(root_signature->device);
     VkDescriptorSetLayoutBinding *vk_binding_info = NULL;
-    VkDescriptorSetAndBindingMappingEXT *vk_mapping;
     struct vkd3d_shader_resource_binding *binding;
     VkDescriptorSetLayoutBinding *vk_binding;
     unsigned int i;
@@ -1533,36 +1559,15 @@ static HRESULT d3d12_root_signature_init_static_samplers(struct d3d12_root_signa
         context->vk_set = VKD3D_SHADER_STATIC_SAMPLERS_VIRTUAL_DESCRIPTOR_SET;
         context->vk_binding = 0;
 
-        if (!vkd3d_array_reserve((void **)&root_signature->heap.mappings, &root_signature->heap.mappings_size,
-                root_signature->heap.mappings_count + desc->NumStaticSamplers,
-                sizeof(*root_signature->heap.mappings)))
-            return E_OUTOFMEMORY;
-
-        root_signature->heap.vk_static_samplers_desc = vkd3d_calloc(
-            desc->NumStaticSamplers, sizeof(*root_signature->heap.vk_static_samplers_desc));
-        if (!root_signature->heap.vk_static_samplers_desc)
-            return E_OUTOFMEMORY;
+        if (FAILED(hr = d3d12_root_signature_init_heap_static_samplers(root_signature, desc, context->vk_set)))
+            return hr;
     }
 
     for (i = 0; i < desc->NumStaticSamplers; ++i)
     {
         const D3D12_STATIC_SAMPLER_DESC1 *s = &desc->pStaticSamplers[i];
 
-        if (heap)
-        {
-            d3d12_setup_static_sampler_info(root_signature->device, s, &root_signature->heap.vk_static_samplers_desc[i]);
-
-            vk_mapping = &root_signature->heap.mappings[root_signature->heap.mappings_count++];
-            memset(vk_mapping, 0, sizeof(*vk_mapping));
-            vk_mapping->sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_AND_BINDING_MAPPING_EXT;
-            vk_mapping->descriptorSet = context->vk_set;
-            vk_mapping->firstBinding = context->vk_binding;
-            vk_mapping->bindingCount = 1;
-            vk_mapping->resourceMask = VK_SPIRV_RESOURCE_TYPE_SAMPLER_BIT_EXT;
-            vk_mapping->source = VK_DESCRIPTOR_MAPPING_SOURCE_HEAP_WITH_CONSTANT_OFFSET_EXT;
-            vk_mapping->sourceData.constantOffset.pEmbeddedSampler = &root_signature->heap.vk_static_samplers_desc[i].desc;
-        }
-        else
+        if (!heap)
         {
             vk_binding = &vk_binding_info[i];
             vk_binding->binding = context->vk_binding;
@@ -1653,8 +1658,9 @@ static HRESULT d3d12_root_signature_init_local(struct d3d12_root_signature *root
     if (!(root_signature->root_constants = vkd3d_calloc(root_signature->root_constant_count,
             sizeof(*root_signature->root_constants))))
         return hr;
-    if (!(root_signature->static_samplers = vkd3d_calloc(root_signature->static_sampler_count,
-            sizeof(*root_signature->static_samplers))))
+    if (!d3d12_device_use_descriptor_heap(device) &&
+            !(root_signature->static_samplers = vkd3d_calloc(root_signature->static_sampler_count,
+                    sizeof(*root_signature->static_samplers))))
         return hr;
     if (!(root_signature->static_samplers_desc = vkd3d_calloc(root_signature->static_sampler_count,
             sizeof(*root_signature->static_samplers_desc))))
@@ -1883,8 +1889,9 @@ static HRESULT d3d12_root_signature_init_global(struct d3d12_root_signature *roo
     if (!(root_signature->root_constants = vkd3d_calloc(root_signature->root_constant_count,
             sizeof(*root_signature->root_constants))))
         return hr;
-    if (!(root_signature->static_samplers = vkd3d_calloc(root_signature->static_sampler_count,
-            sizeof(*root_signature->static_samplers))))
+    if (!d3d12_device_use_descriptor_heap(device) &&
+            !(root_signature->static_samplers = vkd3d_calloc(root_signature->static_sampler_count,
+                    sizeof(*root_signature->static_samplers))))
         return hr;
 
     if (!(desc->Flags & D3D12_ROOT_SIGNATURE_FLAG_LOCAL_ROOT_SIGNATURE) &&
@@ -8154,6 +8161,18 @@ static HRESULT vkd3d_bindless_state_init_heap(struct vkd3d_bindless_state *bindl
         bindless_state->cbv_srv_uav_size,
         bindless_state->sampler_size,
         (bindless_state->heap.uav_counter_embedded_offset ? "on" : "off"));
+
+    /* NVIDIA can promote an embedded sampler index to a uniform register while
+     * the texture instruction still reads a per-lane handle. Use literal offsets. */
+    if (!VKD3D_CONFIG_FLAG_IS_SET(SKIP_DRIVER_WORKAROUNDS) &&
+            device_info->vulkan_1_2_properties.driverID == VK_DRIVER_ID_NVIDIA_PROPRIETARY &&
+            device_info->descriptor_heap_properties.maxSamplerHeapSize >=
+            device_info->descriptor_heap_properties.minSamplerHeapReservedRange +
+            (VkDeviceSize)(VKD3D_MIN_SAMPLER_DESCRIPTOR_COUNT + VKD3D_MAX_STATIC_SAMPLERS) * bindless_state->sampler_size)
+    {
+        bindless_state->flags |= VKD3D_HEAP_FIXED_STATIC_SAMPLERS;
+        INFO("Using fixed heap offsets for static samplers.\n");
+    }
 
     if (!VKD3D_CONFIG_FLAG_IS_SET(NO_NV_HEAP_CBV_BDA) &&
             !VKD3D_CONFIG_FLAG_IS_SET(SKIP_DRIVER_WORKAROUNDS) &&

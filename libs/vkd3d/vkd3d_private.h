@@ -1725,6 +1725,7 @@ struct d3d12_descriptor_heap
     pthread_mutex_t meta_descriptor_lock;
     uint32_t *meta_descriptor_indices;
     size_t meta_descriptor_index_count;
+    struct list sampler_heap_entry;
 
     /* Here we pack metadata data structures for CBV_SRV_UAV and SAMPLER.
      * For RTV/DSV heaps, we just encode rtv_desc structs inline. */
@@ -2103,6 +2104,7 @@ struct d3d12_root_signature
         size_t mappings_count;
 
         struct d3d12_root_signature_static_sampler_vk_desc *vk_static_samplers_desc;
+        uint32_t *static_sampler_offsets;
         enum vkd3d_root_signature_heap_redzone_style redzone_style;
         /* Ideal: Push descriptor heap VA + descriptor heap size straight into PushData. */
         uint32_t redzone_inline_heap_offset;
@@ -4124,9 +4126,17 @@ struct vkd3d_sampler_custom_border_color
     uint32_t index;
 };
 
-/* Static samplers */
+/* D3D12 limits the number of unique static samplers across live root signatures. */
+#define VKD3D_MAX_STATIC_SAMPLERS 2032u
+
 struct vkd3d_sampler_state
 {
+    struct d3d12_descriptor_heap *fallback_heap;
+    struct list sampler_heaps;
+    struct vkd3d_static_sampler_slot *slots;
+    uint8_t *descriptors;
+    unsigned int slot_count;
+
     pthread_mutex_t mutex;
     struct hash_map map;
 
@@ -4172,6 +4182,9 @@ HRESULT vkd3d_sampler_state_init(struct vkd3d_sampler_state *state,
         struct d3d12_device *device);
 void vkd3d_sampler_state_cleanup(struct vkd3d_sampler_state *state,
         struct d3d12_device *device);
+HRESULT vkd3d_sampler_state_acquire_slots(struct d3d12_root_signature *signature,
+        const D3D12_STATIC_SAMPLER_DESC1 *samplers);
+void vkd3d_sampler_state_release_slots(struct d3d12_root_signature *signature);
 HRESULT vkd3d_sampler_state_create_static_sampler(struct vkd3d_sampler_state *state,
         struct d3d12_device *device, const D3D12_STATIC_SAMPLER_DESC1 *desc, VkSampler *vk_sampler);
 HRESULT vkd3d_sampler_state_allocate_descriptor_set(struct vkd3d_sampler_state *state,
@@ -4585,6 +4598,7 @@ enum vkd3d_bindless_flags
     VKD3D_BINDLESS_MUTABLE_TYPE_SPLIT_RAW_TYPED     = (1u << 11),
     VKD3D_BINDLESS_HEAP                             = (1u << 12),
     VKD3D_HEAP_COMPUTE_ROOT_CBV_BDA                 = (1u << 13),
+    VKD3D_HEAP_FIXED_STATIC_SAMPLERS                = (1u << 14),
 };
 
 #define VKD3D_BINDLESS_SET_MAX_EXTRA_BINDINGS 8
@@ -6306,6 +6320,11 @@ static inline bool d3d12_device_use_descriptor_heap(const struct d3d12_device *d
     return (device->bindless_state.flags & VKD3D_BINDLESS_HEAP) != 0;
 }
 
+static inline bool d3d12_device_use_fixed_static_samplers(const struct d3d12_device *device)
+{
+    return (device->bindless_state.flags & VKD3D_HEAP_FIXED_STATIC_SAMPLERS) != 0;
+}
+
 static inline bool d3d12_device_use_embedded_mutable_descriptors(const struct d3d12_device *device)
 {
     return (device->bindless_state.flags & VKD3D_BINDLESS_MUTABLE_EMBEDDED) != 0;
@@ -6588,6 +6607,10 @@ struct d3d12_rt_state_object
 
     struct vkd3d_shader_library_entry_point *entry_points;
     size_t entry_points_count;
+
+    struct d3d12_root_signature **sampler_signatures;
+    size_t sampler_signatures_count;
+    size_t sampler_signatures_size;
 
     struct d3d12_rt_state_object_variant *pipelines;
     size_t pipelines_size;

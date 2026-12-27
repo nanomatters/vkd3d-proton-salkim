@@ -3344,6 +3344,110 @@ void test_sampler_border_color(void)
     destroy_test_context(&context);
 }
 
+void test_static_sampler_heap_switch(void)
+{
+    static const unsigned int colors[] = {0xff000000, 0xffffffff};
+    static const unsigned int sequence[] = {0, 1, 2, 1, 0};
+    static const float red[] = {1.0f, 0.0f, 0.0f, 1.0f};
+    ID3D12DescriptorHeap *heaps[2], *sampler_heaps[3] = {NULL};
+    D3D12_STATIC_SAMPLER_DESC sampler = {0};
+    D3D12_ROOT_SIGNATURE_DESC rs_desc = {0};
+    ID3D12PipelineState *pipelines[2];
+    ID3D12RootSignature *signatures[2];
+    D3D12_DESCRIPTOR_RANGE range = {0};
+    D3D12_ROOT_PARAMETER param = {0};
+    ID3D12GraphicsCommandList *list;
+    struct test_context_desc desc;
+    struct resource_readback rb;
+    struct test_context context;
+    unsigned int i, j, color;
+    ID3D12Resource *texture;
+    D3D12_RECT rect;
+    HRESULT hr;
+
+#include "shaders/descriptors/headers/sampler_border_color.h"
+
+    memset(&desc, 0, sizeof(desc));
+    desc.rt_width = ARRAY_SIZE(sequence) * ARRAY_SIZE(colors);
+    desc.rt_height = 1;
+    desc.no_root_signature = true;
+    if (!init_test_context(&context, &desc))
+        return;
+
+    list = context.list;
+    heaps[0] = create_gpu_descriptor_heap(context.device, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 1);
+    texture = create_default_texture2d(context.device, 1, 1, 1, 1, DXGI_FORMAT_R8G8B8A8_UNORM,
+            D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+    ID3D12Device_CreateShaderResourceView(context.device, texture, NULL,
+            ID3D12DescriptorHeap_GetCPUDescriptorHandleForHeapStart(heaps[0]));
+
+    range.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+    range.NumDescriptors = 1;
+    param.ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+    param.DescriptorTable.NumDescriptorRanges = 1;
+    param.DescriptorTable.pDescriptorRanges = &range;
+    sampler.AddressU = sampler.AddressV = sampler.AddressW = D3D12_TEXTURE_ADDRESS_MODE_BORDER;
+    sampler.ComparisonFunc = D3D12_COMPARISON_FUNC_ALWAYS;
+    rs_desc.NumParameters = 1;
+    rs_desc.pParameters = &param;
+    rs_desc.NumStaticSamplers = 1;
+    rs_desc.pStaticSamplers = &sampler;
+
+    /* Exercise heaps created both before and after the signatures, including a full heap. */
+    sampler_heaps[1] = create_gpu_descriptor_heap(context.device, D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER, 1);
+    for (i = 0; i < ARRAY_SIZE(signatures); i++)
+    {
+        sampler.BorderColor = i ? D3D12_STATIC_BORDER_COLOR_OPAQUE_WHITE : D3D12_STATIC_BORDER_COLOR_OPAQUE_BLACK;
+        hr = create_root_signature(context.device, &rs_desc, &signatures[i]);
+        ok(hr == S_OK, "Failed to create root signature %u, hr %#x.\n", i, (int)hr);
+        pipelines[i] = create_pipeline_state(context.device, signatures[i],
+                context.render_target_desc.Format, NULL, &sampler_border_color_dxbc, NULL);
+    }
+    sampler_heaps[2] = create_gpu_descriptor_heap(context.device, D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER,
+            D3D12_MAX_SHADER_VISIBLE_SAMPLER_HEAP_SIZE);
+
+    ID3D12GraphicsCommandList_ClearRenderTargetView(list, context.rtv, red, 0, NULL);
+    ID3D12GraphicsCommandList_OMSetRenderTargets(list, 1, &context.rtv, false, NULL);
+    ID3D12GraphicsCommandList_IASetPrimitiveTopology(list, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    ID3D12GraphicsCommandList_RSSetViewports(list, 1, &context.viewport);
+    for (i = 0; i < ARRAY_SIZE(sequence); i++)
+    {
+        heaps[1] = sampler_heaps[sequence[i]];
+        ID3D12GraphicsCommandList_SetDescriptorHeaps(list, heaps[1] ? 2 : 1, heaps);
+        for (j = 0; j < ARRAY_SIZE(colors); j++)
+        {
+            ID3D12GraphicsCommandList_SetGraphicsRootSignature(list, signatures[j]);
+            ID3D12GraphicsCommandList_SetPipelineState(list, pipelines[j]);
+            ID3D12GraphicsCommandList_SetGraphicsRootDescriptorTable(list, 0,
+                    ID3D12DescriptorHeap_GetGPUDescriptorHandleForHeapStart(heaps[0]));
+            set_rect(&rect, 2 * i + j, 0, 2 * i + j + 1, 1);
+            ID3D12GraphicsCommandList_RSSetScissorRects(list, 1, &rect);
+            ID3D12GraphicsCommandList_DrawInstanced(list, 3, 1, 0, 0);
+        }
+    }
+
+    transition_resource_state(list, context.render_target,
+            D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_SOURCE);
+    get_texture_readback_with_command_list(context.render_target, 0, &rb, context.queue, list);
+    for (i = 0; i < desc.rt_width; i++)
+    {
+        color = get_readback_uint(&rb, i, 0, 0);
+        ok(color == colors[i % 2], "Pixel %u: got %#x, expected %#x.\n", i, color, colors[i % 2]);
+    }
+    release_resource_readback(&rb);
+
+    for (i = 0; i < ARRAY_SIZE(signatures); i++)
+    {
+        ID3D12PipelineState_Release(pipelines[i]);
+        ID3D12RootSignature_Release(signatures[i]);
+    }
+    ID3D12Resource_Release(texture);
+    ID3D12DescriptorHeap_Release(heaps[0]);
+    ID3D12DescriptorHeap_Release(sampler_heaps[1]);
+    ID3D12DescriptorHeap_Release(sampler_heaps[2]);
+    destroy_test_context(&context);
+}
+
 static void test_typed_buffers_many_objects(bool use_dxil)
 {
     ID3D12DescriptorHeap *cpu_heap, *gpu_heap;

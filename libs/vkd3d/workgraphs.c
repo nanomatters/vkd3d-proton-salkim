@@ -147,6 +147,7 @@ struct d3d12_wg_state_object_module
 {
     VkShaderModule vk_module;
     struct d3d12_root_signature *root_signature;
+    struct d3d12_root_signature *local_sampler_signature;
     struct vkd3d_fused_root_signature_mappings *mappings;
 };
 
@@ -1216,6 +1217,8 @@ static void d3d12_wg_state_object_cleanup(struct d3d12_wg_state_object *state_ob
         vkd3d_free(state_object->modules[i].mappings);
         if (state_object->modules[i].root_signature)
             d3d12_root_signature_dec_ref(state_object->modules[i].root_signature);
+        if (state_object->modules[i].local_sampler_signature)
+            d3d12_root_signature_dec_ref(state_object->modules[i].local_sampler_signature);
     }
     vkd3d_free(state_object->modules);
 
@@ -2265,6 +2268,9 @@ static HRESULT d3d12_wg_state_object_convert_entry_point(
     if (local_rs_assoc)
     {
         struct d3d12_root_signature *rs = local_rs_assoc->root_signature;
+        if (rs->heap.static_sampler_offsets)
+            d3d12_root_signature_inc_ref(module->local_sampler_signature = rs);
+
         shader_interface_local_info.local_root_parameters = rs->parameters;
         shader_interface_local_info.local_root_parameter_count = rs->parameter_count;
         shader_interface_local_info.shader_record_constant_buffers = rs->root_constants;

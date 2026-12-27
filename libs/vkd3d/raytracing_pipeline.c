@@ -174,6 +174,13 @@ static void d3d12_state_object_cleanup(struct d3d12_rt_state_object *object)
             }
         }
     }
+    for (i = 0; i < object->sampler_signatures_count; i++)
+        d3d12_root_signature_dec_ref(object->sampler_signatures[i]);
+    vkd3d_free(object->sampler_signatures);
+    object->sampler_signatures = NULL;
+    object->sampler_signatures_count = 0;
+    object->sampler_signatures_size = 0;
+
     vkd3d_free(object->pipelines);
     object->pipelines = NULL;
     object->pipelines_count = 0;
@@ -1895,6 +1902,27 @@ static HRESULT d3d12_state_object_pipeline_data_find_global_state_objects(
     return S_OK;
 }
 
+/* Associations are temporary, but each compiled stage retains its sampler offsets. */
+static bool d3d12_state_object_retain_sampler_signature(struct d3d12_rt_state_object *object,
+        struct d3d12_root_signature *signature)
+{
+    size_t i;
+
+    if (!signature || !signature->heap.static_sampler_offsets)
+        return true;
+
+    for (i = 0; i < object->sampler_signatures_count; i++)
+        if (object->sampler_signatures[i] == signature)
+            return true;
+
+    if (!vkd3d_array_reserve((void **)&object->sampler_signatures, &object->sampler_signatures_size,
+            object->sampler_signatures_count + 1, sizeof(*object->sampler_signatures)))
+        return false;
+    d3d12_root_signature_inc_ref(signature);
+    object->sampler_signatures[object->sampler_signatures_count++] = signature;
+    return true;
+}
+
 static HRESULT d3d12_state_object_compile_pipeline_variant(struct d3d12_rt_state_object *object,
         unsigned pipeline_variant_index,
         struct d3d12_rt_state_object_pipeline_data *data)
@@ -2171,6 +2199,11 @@ static HRESULT d3d12_state_object_compile_pipeline_variant(struct d3d12_rt_state
 
         if (d3d12_device_use_descriptor_heap(object->device))
         {
+            if (!d3d12_state_object_retain_sampler_signature(object, local_signature) ||
+                    (per_entry_global_signature != variant->global_root_signature &&
+                    !d3d12_state_object_retain_sampler_signature(object, per_entry_global_signature)))
+                return E_OUTOFMEMORY;
+
             if (local_signature)
             {
                 struct vkd3d_fused_root_signature_mappings *fused;
